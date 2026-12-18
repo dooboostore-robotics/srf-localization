@@ -10,6 +10,7 @@
 |---|---|
 | `srf_localization/nodes/diff_drive_odometry_node.hpp` | `DiffDriveOdometryNode`, `ODOM_TOPIC_NAME` — [문서](docs/diff_drive_odometry.md) |
 | `srf_localization/nodes/ekf_node.hpp` | `EkfNode`, `FILTERED_TOPIC_NAME` — [문서](docs/ekf.md) |
+| `srf_localization/nodes/wheel_slip_node.hpp` | `WheelSlipNode`: 바퀴는 도는데 라이다로는 안 움직인다 — [문서](docs/wheel_slip.md) |
 
 ```cpp
 auto odometry = std::make_unique<srf_localization::DiffDriveOdometryNode>(context, "diff_drive_odometry",

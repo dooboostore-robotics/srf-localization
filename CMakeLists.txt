@@ -40,10 +40,15 @@ endif()
 
 option(SRF_LOCALIZATION_BUILD_TESTS "Build srf_localization tests" ${_srf_localization_tests_default})
 
-# Localization: wheel odometry (diff_drive_odometry) and the EKF that fuses odometry and IMU (ekf).
+# Localization: wheel odometry (diff_drive_odometry), the EKF that fuses odometry and IMU (ekf) and the check of the wheels
+# against the lidar (wheel_slip).
 add_library(srf_localization STATIC
   src/nodes/diff_drive_odometry_node.cpp
   src/nodes/ekf_node.cpp
+  src/nodes/wheel_slip_node.cpp
+  src/scan_matcher.cpp
+  src/wheel_slip_detector.cpp
+  src/wheel_slip_monitor.cpp
 )
 add_library(srf_localization::srf_localization ALIAS srf_localization)
 target_include_directories(srf_localization PUBLIC
@@ -58,6 +63,8 @@ if(SRF_LOCALIZATION_BUILD_TESTS)
   add_executable(srf_localization_tests
     tests/test_diff_drive_odometry.cpp
     tests/test_ekf.cpp
+    tests/test_wheel_slip.cpp
+    tests/test_wheel_slip_node.cpp
     ${SRF_ENGINE_SOURCE_DIR}/tests/test_main.cpp)
   target_include_directories(srf_localization_tests PRIVATE ${SRF_ENGINE_SOURCE_DIR}/tests)
   target_link_libraries(srf_localization_tests PRIVATE srf_localization::srf_localization)

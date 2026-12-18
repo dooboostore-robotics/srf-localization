@@ -101,7 +101,7 @@ The current estimate can also be read directly from the node: `odometry.x()`, `y
 
 ## Caveats and limitations
 
-- Wheel slip cannot be detected. Over long runs the pose drifts → use it together with [ekf](ekf.md) (corrects rotation with IMU angular velocity) and [cartographer](https://github.com/dooboostore-robotics/srf-cartographer#readme) (corrects `map → odom` by matching against the map).
+- Wheel slip cannot be detected from the wheels alone; [wheel_slip](wheel_slip.md) compares them with the lidar. Over long runs the pose drifts → use it together with [ekf](ekf.md) (corrects rotation with IMU angular velocity) and [cartographer](https://github.com/dooboostore-robotics/srf-cartographer#readme) (corrects `map → odom` by matching against the map).
 - If `joint_states` timestamps go backward or repeat, velocity computation can go wrong (when the interval is ≤ 0, the previous `dt` is used).
 - The pose lives only inside the node, and there is no reset service. To reset to zero, recreate the node.
 - If both `publish_tf` and the EKF's TF publishing are on, two sources publish the same `odom → base_footprint`. Turn on only one.
@@ -109,6 +109,7 @@ The current estimate can also be read directly from the node: `odometry.x()`, `y
 ## Related docs
 
 - [ekf](ekf.md) — odometry + IMU fusion
+- [wheel_slip](wheel_slip.md) — tells when the wheels turn but the robot does not follow
 - [robot_state_publisher](https://github.com/dooboostore-robotics/srf-tf/blob/main/docs/robot_state_publisher.md) — TF for the wheel joints
 - [Engine guide: TF](https://github.com/dooboostore-robotics/srf-tf#usage)
 

@@ -10,6 +10,7 @@ Part of the [srf family](https://github.com/dooboostore-robotics/srf#the-srf-fam
 |---|---|
 | `srf_localization/nodes/diff_drive_odometry_node.hpp` | `DiffDriveOdometryNode`, `ODOM_TOPIC_NAME` — [docs](docs/diff_drive_odometry.md) |
 | `srf_localization/nodes/ekf_node.hpp` | `EkfNode`, `FILTERED_TOPIC_NAME` — [docs](docs/ekf.md) |
+| `srf_localization/nodes/wheel_slip_node.hpp` | `WheelSlipNode`: the wheels turn but the lidar sees no motion — [docs](docs/wheel_slip.md) |
 
 ```cpp
 auto odometry = std::make_unique<srf_localization::DiffDriveOdometryNode>(context, "diff_drive_odometry",
