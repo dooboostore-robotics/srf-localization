@@ -456,6 +456,76 @@ std::vector<V3> filter_depth(const std::vector<std::array<float, 3>>& points, co
   return out;
 }
 
+// 점마다 이번 장에서 잰 면: 법선 (둘레 점의 주성분, 납작하지 않으면 NaN) 과, 깊이가 갈라지는 가장자리인지.
+// 가장자리 = 둘레 점이 한쪽에만 있고, 빈 쪽의 시선에 거리가 다른 점이 있다. 그쪽에 아무것도 안 보이면 (화각 끝 · 깊이 구멍) 가장자리로 치지 않는다
+struct Surroundings {
+  std::vector<V3> normals;
+  std::vector<char> edge;
+};
+Surroundings surroundings(const std::vector<V3>& frame, const std::vector<V3>& source, const V3& origin, double voxel_size, WorkerPool& pool) {
+  constexpr double kNear = 0.2, kRay = 0.04;  // 칸: 둘레 (m), 시선 (rad)
+  constexpr double kOneSided = 0.3;           // 반원의 무게중심은 반지름의 0.42 만큼 치우친다
+  constexpr double kFlat = 0.05;              // 두께² / 전체 흩어짐
+  std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> cells, rays;
+  std::vector<double> range(frame.size());
+  const auto key_at = [](const std::array<std::int64_t, 3>& v, int x, int y, int z) { return voxel_key(v[0] + x, v[1] + y, v[2] + z); };
+  for (std::size_t i = 0; i < frame.size(); ++i) {
+    const V3 d{frame[i][0] - origin[0], frame[i][1] - origin[1], frame[i][2] - origin[2]};
+    range[i] = std::max(1e-6, std::sqrt(dot(d, d)));
+    cells[key_at(voxel_of(frame[i], 1.0 / kNear), 0, 0, 0)].push_back(static_cast<std::uint32_t>(i));
+    rays[key_at(voxel_of(V3{d[0] / range[i], d[1] / range[i], d[2] / range[i]}, 1.0 / kRay), 0, 0, 0)].push_back(static_cast<std::uint32_t>(i));
+  }
+  const auto around = [&](const auto& table, const std::array<std::int64_t, 3>& v, const auto& visit) {
+    for (int x = -1; x <= 1; ++x)
+      for (int y = -1; y <= 1; ++y)
+        for (int z = -1; z <= 1; ++z)
+          if (const auto it = table.find(key_at(v, x, y, z)); it != table.end())
+            for (const std::uint32_t i : it->second) visit(i);
+  };
+  Surroundings out;
+  constexpr double kUnknown = std::numeric_limits<double>::quiet_NaN();
+  out.normals.assign(source.size(), {kUnknown, kUnknown, kUnknown}), out.edge.assign(source.size(), 0);
+  pool.run([&](unsigned c) {
+    const auto [begin, end] = chunk(source.size(), c, pool.size());
+    for (std::size_t k = begin; k < end; ++k) {
+      const V3& p = source[k];
+      const V3 ray{p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]};
+      const double far = std::sqrt(dot(ray, ray)), radius = std::clamp(0.05 * far, 2.5 * voxel_size, kNear);
+      V3 mean{};
+      M3 spread{};
+      int count = 0;
+      around(cells, voxel_of(p, 1.0 / kNear), [&](std::uint32_t i) {
+        const V3 d{frame[i][0] - p[0], frame[i][1] - p[1], frame[i][2] - p[2]};
+        if (dot(d, d) > radius * radius) return;
+        ++count;
+        for (int a = 0; a < 3; ++a) {
+          mean[a] += d[a];
+          for (int b = 0; b < 3; ++b) spread[a * 3 + b] += d[a] * d[b];
+        }
+      });
+      if (count < kMinNormalPoints) continue;
+      for (double& m : mean) m /= count;
+      for (int a = 0; a < 3; ++a)
+        for (int b = 0; b < 3; ++b) spread[a * 3 + b] = spread[a * 3 + b] / count - mean[a] * mean[b];
+      const V3 n = smallest_eigenvector(spread), thick = mul(spread, n);
+      if (!(dot(n, thick) < kFlat * (spread[0] + spread[4] + spread[8]))) continue;  // 모서리 · 잡음: 법선을 모른다
+      out.normals[k] = n;
+      const double lift = dot(n, mean);
+      const V3 lean{mean[0] - lift * n[0], mean[1] - lift * n[1], mean[2] - lift * n[2]};
+      const double length = std::sqrt(dot(lean, lean));
+      if (length < kOneSided * radius) continue;
+      const V3 beyond{ray[0] - 0.7 * radius * lean[0] / length, ray[1] - 0.7 * radius * lean[1] / length, ray[2] - 0.7 * radius * lean[2] / length};  // 빈 쪽 (센서에서 본)
+      const double reach = std::max(1e-6, std::sqrt(dot(beyond, beyond)));
+      const V3 toward{beyond[0] / reach, beyond[1] / reach, beyond[2] / reach};
+      around(rays, voxel_of(toward, 1.0 / kRay), [&](std::uint32_t i) {
+        const V3 u{(frame[i][0] - origin[0]) / range[i] - toward[0], (frame[i][1] - origin[1]) / range[i] - toward[1], (frame[i][2] - origin[2]) / range[i] - toward[2]};
+        if (dot(u, u) < 0.25 * kRay * kRay && std::abs(range[i] - reach) > radius) out.edge[k] = 1;
+      });
+    }
+  });
+  return out;
+}
+
 // LeGO-LOAM (Shan & Englot 2018) 바닥 나누기를 깊이 카메라에: 점 (base 좌표) 을 중력 (up_from_base) 으로 세워 방위 · 고도 angle 칸의
 // 격자 (= 라이다의 열 · 링) 에 놓고, 같은 열에서 고도가 이웃한 두 점을 잇는 선의 기울기 atan2(Δz, √(Δx² + Δy²)) 가 kGroundAngle 안이면
 // 둘 다 바닥. 라이다처럼 수평선 아래 (센서보다 낮은 점) 만 본다. 반환: 점마다 바닥이면 true
@@ -605,6 +675,8 @@ struct Match {
   std::size_t geometry = std::numeric_limits<std::size_t>::max();  // 앞에서 이만큼만 점대면 짝도 (그 뒤는 색만 — 바닥 점)
   double color_noise = 0.0;  // 밝기 σ (0 – 1)
   bool ground = false;    // LeGO-LOAM 1 단계: 바닥 점은 법선이 위를 보는 지도 칸 (바닥 면) 에만 점대면으로
+  const std::vector<V3>* normals = nullptr;  // 점마다 이번 장에서 잰 법선 (base 좌표, 모르면 NaN)
+  double least_facing = 0.0;                 // 두 법선의 |cos| 가 이보다 작은 짝은 버린다
 };
 
 struct Accumulator {
@@ -729,6 +801,10 @@ Accumulator accumulate(const VoxelMap& map, double voxel_size, const std::vector
       found = hit.point, found_voxel = hit.voxel;
     }
     if (found == nullptr) continue;
+    if (match.normals != nullptr && found_voxel->planarity < kPlanarityThreshold) {  // 모서리 칸의 법선은 두 면이 섞인 것이라 못 견준다
+      const V3 mine = mul(pose.rotation, (*match.normals)[i]);
+      if (std::abs(mine[0] * found_voxel->normal[0] + mine[1] * found_voxel->normal[1] + mine[2] * found_voxel->normal[2]) < match.least_facing) continue;  // NaN 이면 남긴다
+    }
     const V3 arm{p[0] - pose.translation[0], p[1] - pose.translation[1], p[2] - pose.translation[2]};
     if (match.shade != nullptr && !match.ground) {
       // Colored ICP (Park et al. 2017): 밝기 차 C(q) + d·(p − q) − C(p) 를 기울기 크기로 나눠 m 로 — 기울기 방향으로 선 점대면 짝과 같다.
@@ -1638,6 +1714,7 @@ struct IcpOdometry::Impl {
     int width = 0, height = 0;
     double focal = 0.0, cx = 0.0, cy = 0.0;
     std::vector<float> light;  // NaN = 빈 칸
+    std::vector<float> depth;  // 그 칸에 가장 가까이 떨어진 점의 z (0 = 없음). 층 0 만, photometric_depth_check 일 때만
   };
   struct KeyPoint {
     V3 x;  // 안쪽 (지도) 좌표
@@ -1646,6 +1723,7 @@ struct IcpOdometry::Impl {
   std::array<Picture, 2> pictures;            // 이번 장
   std::array<std::vector<KeyPoint>, 2> keys;  // 열쇠 장의 결 있는 점
   Pose key_pose;
+  std::vector<V3> source_normals;  // max_normal_angle: 이번 장의 맞출 점마다 (고운 단계의 점 목록과 같은 차례)
   M3 view{};  // 그림 축 (x 오른쪽 · y 아래 · z 앞) ← base
 
   static float at(const Picture& p, int x, int y) { return p.light[static_cast<std::size_t>(y) * static_cast<std::size_t>(p.width) + static_cast<std::size_t>(x)]; }
@@ -1665,7 +1743,7 @@ struct IcpOdometry::Impl {
     for (int b = 0; b < 3; ++b) view[b] = back[r * 3 + b], view[3 + b] = back[d * 3 + b], view[6 + b] = sign * back[f * 3 + b];
     double left = 0.0, right = 0.0, top = 0.0, bottom = 0.0;
     std::size_t used = 0;
-    std::vector<std::array<float, 3>> rays;  // tan x, tan y, 밝기
+    std::vector<std::array<float, 4>> rays;  // tan x, tan y, 밝기, z
     rays.reserve(points.size());
     for (std::size_t i = 0; i < points.size(); ++i) {
       const double z = sign * points[i][static_cast<std::size_t>(f)];
@@ -1673,7 +1751,7 @@ struct IcpOdometry::Impl {
       const double u = points[i][static_cast<std::size_t>(r)] / z, v = points[i][static_cast<std::size_t>(d)] / z;
       if (!(std::abs(u) < 2.0 && std::abs(v) < 2.0)) continue;
       left = std::min(left, u), right = std::max(right, u), top = std::min(top, v), bottom = std::max(bottom, v), ++used;
-      rays.push_back({static_cast<float>(u), static_cast<float>(v), shade[i]});
+      rays.push_back({static_cast<float>(u), static_cast<float>(v), shade[i], static_cast<float>(z)});
     }
     for (Picture& p : pictures) p = Picture{};
     if (used < 1000) return;
@@ -1683,6 +1761,8 @@ struct IcpOdometry::Impl {
     p.cx = 1.0 - left * p.focal, p.cy = 1.0 - top * p.focal;
     const std::size_t w = static_cast<std::size_t>(p.width), n = w * static_cast<std::size_t>(p.height);
     std::vector<float> sum(n, 0.0F), weight(n, 0.0F);
+    std::vector<float> closest(options.photometric_depth_check ? n : 0, 0.0F);
+    p.depth.assign(closest.size(), 0.0F);
     for (const auto& q : rays) {
       const double x = q[0] * p.focal + p.cx, y = q[1] * p.focal + p.cy;
       const int xi = static_cast<int>(x), yi = static_cast<int>(y);
@@ -1692,6 +1772,9 @@ struct IcpOdometry::Impl {
       const float m[4]{(1 - ax) * (1 - ay), ax * (1 - ay), (1 - ax) * ay, ax * ay};
       const std::size_t c[4]{k, k + 1, k + w, k + w + 1};
       for (int j = 0; j < 4; ++j) sum[c[j]] += m[j] * q[2], weight[c[j]] += m[j];
+      if (!closest.empty())
+        for (int j = 0; j < 4; ++j)
+          if (m[j] > closest[c[j]]) closest[c[j]] = m[j], p.depth[c[j]] = q[3];
     }
     const auto smooth = [](std::vector<float>& s, std::vector<float>& m, int width, int height) {  // [1 2 1]/4, 빈 칸은 빼고
       for (const std::ptrdiff_t step : {static_cast<std::ptrdiff_t>(1), static_cast<std::ptrdiff_t>(width)}) {
@@ -1730,6 +1813,24 @@ struct IcpOdometry::Impl {
     };
     light = blend(0, 0), gx = 0.5 * (blend(1, 0) - blend(-1, 0)), gy = 0.5 * (blend(0, 1) - blend(0, -1));
     return std::isfinite(light) && std::isfinite(gx) && std::isfinite(gy);
+  }
+
+  // photometric_depth_check: 그림 축의 점 y 를 앞의 것이 가렸다 (둘레 네 칸에 보이는 것이 모두 다른 거리이고, 가장 가까운 것이 앞이다).
+  // 더 먼 것이 보일 때는 남긴다: 자세가 아직 덜 맞아 앞 물체의 가장자리 점이 뒤에 비친 것이라, 버리면 자세를 당길 짝이 사라진다
+  [[nodiscard]] bool hidden(const V3& y) const {
+    const Picture& p = pictures[0];
+    if (p.depth.empty()) return false;
+    const int x0 = static_cast<int>(std::floor(p.focal * y[0] / y[2] + p.cx)), y0 = static_cast<int>(std::floor(p.focal * y[1] / y[2] + p.cy));
+    if (x0 < 0 || y0 < 0 || x0 + 1 >= p.width || y0 + 1 >= p.height) return false;
+    const double tolerance = 0.05 + 3.0 * options.depth_noise * y[2] * y[2];
+    double nearest = std::numeric_limits<double>::infinity();
+    for (int j = 0; j < 4; ++j) {
+      const float z = p.depth[static_cast<std::size_t>(y0 + j / 2) * static_cast<std::size_t>(p.width) + static_cast<std::size_t>(x0 + j % 2)];
+      if (!(z > 0.0F)) continue;
+      if (std::abs(z - y[2]) < tolerance) return false;
+      nearest = std::min(nearest, static_cast<double>(z));
+    }
+    return nearest < y[2];
   }
 
   // 이번 장을 열쇠 장으로 삼는다: 결 (밝기 기울기) 이 있는 점만
@@ -1776,7 +1877,7 @@ struct IcpOdometry::Impl {
     for (const KeyPoint& k : key) {
       const V3 q{k.x[0] - estimate.translation[0], k.x[1] - estimate.translation[1], k.x[2] - estimate.translation[2]};
       const V3 b = mul(back, q), y = mul(view, V3{b[0] - origin[0], b[1] - origin[1], b[2] - origin[2]});
-      if (!(y[2] > 0.05)) continue;
+      if (!(y[2] > 0.05) || hidden(y)) continue;
       double light = 0.0, gx = 0.0, gy = 0.0;
       if (!sample(p, p.focal * y[0] / y[2] + p.cx, p.focal * y[1] / y[2] + p.cy, light, gx, gy)) continue;
       gx *= p.focal / y[2], gy *= p.focal / y[2];
@@ -2037,6 +2138,7 @@ struct IcpOdometry::Impl {
     match.noise = (options.solution_remapping || motion_prior) && !wheel;
     if (shade != nullptr) match.shade = shade, match.geometry = geometry, match.color_noise = options.color_noise;
     if (ground && options.flat_floor) match.floor_height = floor_height;
+    if (options.max_normal_angle > 0.0 && &map == &this->map && !ground && source_normals.size() == source.size()) match.normals = &source_normals, match.least_facing = std::cos(options.max_normal_angle);
     const unsigned chunks = pool.size();
     std::vector<Accumulator> parts(chunks);
     Accumulator total;
@@ -2560,7 +2662,23 @@ bool IcpOdometry::add_frame(const std::vector<std::array<float, 3>>& points, con
   bool ok = true;
   if (s.started) {
     Impl::Shades shades;
-    const std::vector<V3> source = downsample(frame, 1.5 * s.options.voxel_size, &frame_shade, colored ? &shades.source : nullptr);
+    std::vector<V3> source = downsample(frame, 1.5 * s.options.voxel_size, &frame_shade, colored ? &shades.source : nullptr);
+    s.source_normals.clear();
+    if (s.options.max_normal_angle > 0.0 || s.options.reject_depth_edges) {
+      Surroundings seen = surroundings(frame, source, s.origin, s.options.voxel_size, s.pool);
+      if (s.options.reject_depth_edges) {
+        std::size_t kept = 0;
+        for (std::size_t i = 0; i < source.size(); ++i) {
+          if (seen.edge[i] != 0) continue;
+          source[kept] = source[i], seen.normals[kept] = seen.normals[i];
+          if (colored) shades.source[kept] = shades.source[i];
+          ++kept;
+        }
+        source.resize(kept), seen.normals.resize(kept);
+        if (colored) shades.source.resize(kept);
+      }
+      if (s.options.max_normal_angle > 0.0) s.source_normals = std::move(seen.normals);
+    }
     const std::vector<V3> coarse_source = downsample(frame, kCoarseScale * s.options.voxel_size, &frame_shade, colored ? &shades.coarse : nullptr);
     if (dt > 1.0) {  // 오래 끊겼다: 옛 속도로 멀리 내다보지 않고, 옛 그림에 맞추지 않는다
       s.velocity = {};
@@ -2811,6 +2929,9 @@ IcpOdometryNode::IcpOdometryNode(Context& context, std::string name, std::map<st
       level_to_floor_(declare_parameter<bool>("level_to_floor", false, read_only())),
       level_to_planes_(declare_parameter<bool>("level_to_planes", false, read_only())),
       photometric_(declare_parameter<bool>("photometric", false, read_only())),
+      max_normal_angle_(declare_parameter<double>("max_normal_angle", 0.0, read_only(), [](double value) { return value >= 0.0 && value < 1.57; })),
+      reject_depth_edges_(declare_parameter<bool>("reject_depth_edges", false, read_only())),
+      photometric_depth_check_(declare_parameter<bool>("photometric_depth_check", false, read_only())),
       color_noise_(declare_parameter<double>("color_noise", 0.0, read_only(), [](double value) { return value >= 0.0 && value < 1.0; })),
       motion_model_(declare_parameter<std::string>("motion_model", "constant_velocity", read_only(),
                                                    [](const std::string& value) { return value == "constant_velocity" || value == "wheel"; })),
@@ -2840,6 +2961,10 @@ IcpOdometryNode::IcpOdometryNode(Context& context, std::string name, std::map<st
   if (photometric_.value() && (color_noise_.value() <= 0.0 || ground_segmentation_.value() || continuous_time_.value() || wheel)) {
     throw std::invalid_argument("IcpOdometry: photometric 은 color_noise 를 켜고, ground_segmentation · continuous_time · wheel 없이 켠다 (6 자유도에서만)");
   }
+  if (photometric_depth_check_.value() && !photometric_.value()) throw std::invalid_argument("IcpOdometry: photometric_depth_check 는 photometric 과 같이 켠다");
+  if ((max_normal_angle_.value() > 0.0 || reject_depth_edges_.value()) && (continuous_time_.value() || wheel)) {
+    throw std::invalid_argument("IcpOdometry: max_normal_angle · reject_depth_edges 는 continuous_time · wheel 없이 켠다");
+  }
   if (enable_imu_fusion_.value() && (ground_segmentation_.value() || solution_remapping_.value() || continuous_time_.value() || wheel)) {
     throw std::invalid_argument("IcpOdometry: enable_imu_fusion 은 ground_segmentation · solution_remapping · continuous_time · wheel 없이 켠다 (6 자유도에서만)");
   }
@@ -2855,7 +2980,8 @@ IcpOdometryNode::IcpOdometryNode(Context& context, std::string name, std::map<st
                                                                  continuous_time_.value(), device_.value(), adaptive_weight_.value(),
                                                                  solution_remapping_.value(), color_noise_.value(), level_to_floor_.value(),
                                                                  level_to_planes_.value(), photometric_.value(), enable_imu_fusion_.value(),
-                                                                 gyro_noise_density_.value(), gyro_random_walk_.value(), gyro_bias_sigma_.value()});
+                                                                 gyro_noise_density_.value(), gyro_random_walk_.value(), gyro_bias_sigma_.value(),
+                                                                 max_normal_angle_.value(), reject_depth_edges_.value(), photometric_depth_check_.value()});
   logger().info("ICP odom: 짝 찾기 장치 %s", odometry_->device().c_str());
   if (wheel) {
     wheel_subscription_ = subscribe<msgs::Odometry>(wheel_odom_topic_.value(), [this](const msgs::Odometry& odometry) {

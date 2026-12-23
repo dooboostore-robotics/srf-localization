@@ -87,6 +87,9 @@ auto ekf = std::make_unique<srf_localization::EkfNode>(context);  // odom + imu 
 | `level_to_floor` | bool | `false` | 돌다가 바닥이 보이면 odom 을 중력에 맞게 세우고 (`<이름>/leveled` 를 낸다), 그 뒤 기울기 · 높이 밀림을 천천히 고친다. 6 자유도에서만 (읽기 전용) |
 | `level_to_planes` | bool | `false` | ICP 안에서 수평 · 수직인 면으로 roll · pitch 를 붙든다. `level_to_floor` 와 같이 켠다 (읽기 전용) |
 | `photometric` | bool | `false` | 최근 열쇠 장의 밝기를 ICP 와 같이 맞춘다 (맨벽). `color_noise` 를 켠 6 자유도에서만 (읽기 전용) |
+| `max_normal_angle` | double | `0.0` | 이번 장의 면과 지도의 면이 이 각도 (rad) 넘게 다른 짝은 버린다, `0` = 끔. 고운 단계만. `continuous_time` · 바퀴 모델과 같이 못 켠다 (읽기 전용) |
+| `reject_depth_edges` | bool | `false` | 깊이가 다른 면으로 갈라지는 가장자리의 점은 맞추기에 안 쓴다 (지도에는 넣는다). `continuous_time` · 바퀴 모델과 같이 못 켠다 (읽기 전용) |
+| `photometric_depth_check` | bool | `false` | 열쇠 점의 화소에 지금 더 가까운 것이 보이면 (가렸다) 밝기 맞추기에서 뺀다. `photometric` 과 같이 켠다 (읽기 전용) |
 | `enable_imu_fusion` | bool | `false` | 장 사이의 회전을 자이로 (`imu_topic`) 에서 받는다. `base_frame` → IMU 의 TF 가 있어야 한다. 6 자유도에서만 (읽기 전용) |
 | `imu_topic` | string | `"imu/data"` | `sensor_msgs/Imu`. `angular_velocity` 만 쓴다 (읽기 전용) |
 | `imu_time_offset` | double | `0.0` | IMU 의 시각이 구름보다 늦은 만큼 (초) (읽기 전용) |

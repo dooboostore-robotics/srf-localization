@@ -66,6 +66,11 @@ class IcpOdometry {
     // 처음에 자이로의 영점 (bias) 을 얼마나 모르나 (σ, rad/s). 기본은 가만히 든 동안 배운다. 영점을 스스로 빼는 기기 (아이폰) 는 0.0001 로 묶는다:
     // 손 떨림을 영점으로 잘못 배우지 않는다. 대신 진짜 영점이 크면 망친다 (0.01 rad/s 에서 yaw 24 – 30°)
     double gyro_bias_sigma = 0.02;
+    // 짝 거르기 (KinectFusion 식 17, Rusinkiewicz & Levoy 2001 §3.4). 이번 장의 면과 지도의 면이 이 각도 (rad) 넘게 다르면 그 짝을 버린다. 0 = 끔. 고운 단계만
+    double max_normal_angle = 0.0;
+    bool reject_depth_edges = false;  // 앞뒤 물체의 깊이가 갈라지는 가장자리의 점은 맞추기에 안 쓴다 (지도에는 넣는다)
+    // photometric: 열쇠 장의 점이 가야 할 화소에 더 가까운 것이 보이면 (앞 물체에 가렸다) 밝기 짝에서 뺀다
+    bool photometric_depth_check = false;
   };
   // parent_from_child: 회전 (행 우선 3x3) + 이동
   struct Pose {
@@ -164,6 +169,8 @@ class IcpOdometryNode final : public srf_engine::Node {
   srf_engine::Parameter<bool> level_to_floor_;
   srf_engine::Parameter<bool> level_to_planes_;
   srf_engine::Parameter<bool> photometric_;
+  srf_engine::Parameter<double> max_normal_angle_;
+  srf_engine::Parameter<bool> reject_depth_edges_, photometric_depth_check_;
   srf_engine::Parameter<double> color_noise_;
   srf_engine::Parameter<std::string> motion_model_;
   srf_engine::Parameter<std::string> wheel_odom_topic_;

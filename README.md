@@ -87,6 +87,9 @@ For a robot (or a hand-held camera) with no wheel encoders and no IMU: registers
 | `level_to_floor` | bool | `false` | Level odom to gravity when the floor comes into view (publishes `<name>/leveled`), then correct tilt and height drift slowly. 6-DoF only (read-only) |
 | `level_to_planes` | bool | `false` | Hold roll · pitch on horizontal and vertical planes inside ICP; needs `level_to_floor` (read-only) |
 | `photometric` | bool | `false` | Match the brightness of a recent key frame together with ICP (bare walls); needs `color_noise`, 6-DoF only (read-only) |
+| `max_normal_angle` | double | `0.0` | Drop a match whose surface in the frame and in the map differ by more than this (rad), `0` = off. Fine stage only; not with `continuous_time` or the wheel model (read-only) |
+| `reject_depth_edges` | bool | `false` | Do not match points on an edge where the depth jumps to another surface (they still go into the map); not with `continuous_time` or the wheel model (read-only) |
+| `photometric_depth_check` | bool | `false` | Leave a key point out of the brightness match when something nearer is now seen at its pixel (it is hidden); needs `photometric` (read-only) |
 | `enable_imu_fusion` | bool | `false` | Take the rotation between frames from a gyro (`imu_topic`); needs the `base_frame` → IMU TF. 6-DoF only (read-only) |
 | `imu_topic` | string | `"imu/data"` | `sensor_msgs/Imu`; only `angular_velocity` is used (read-only) |
 | `imu_time_offset` | double | `0.0` | s the IMU's stamps are late against the cloud's (read-only) |

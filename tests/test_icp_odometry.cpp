@@ -325,11 +325,13 @@ SRF_TEST(icp_odometry_color_measures_a_featureless_corridor) {
 // 블라인드 벽: 끝없는 맨벽 1.2 m 앞에서 옆으로 걸으며 손목을 기울인다 (벽 법선 둘레). 보이는 것은 1 m 마다 있는 폭 2 cm 세로줄뿐이고,
 // 걷는 동안 자동 노출이 밝기를 1.3 배로 올린다. 모양은 옆 자리도 그 회전도 모른다. 반환: 가장 큰 옆 오차 (m) · 기울기 오차 (rad)
 // narrow: 색 화각이 깊이보다 좁다 — 그 밖의 점은 rgb 0 (realsense allow_no_texture_points)
-static std::array<double, 2> blind_wall_walk(bool photometric, bool narrow = false) {
-  const Scene wall{{-1000.0, -1000.0, -1000.0}, {1000.0, 1.2, 1000.0}, {}};
+// posts: 벽 앞 0.6 m 에 결 없는 기둥 둘이 서서 걷는 동안 세로줄을 가렸다 드러낸다
+static std::array<double, 2> blind_wall_walk(bool photometric, bool narrow = false, bool posts = false, bool depth_check = false) {
+  Scene wall{{-1000.0, -1000.0, -1000.0}, {1000.0, 1.2, 1000.0}, {}};
+  if (posts) wall.boxes = {{{0.02, 0.6, -0.5}, {0.14, 0.65, 0.5}}, {{0.63, 0.6, -0.5}, {0.80, 0.65, 0.5}}};
   std::mt19937 random(5);
   IcpOdometry::Options options = on_cpu();
-  options.voxel_size = 0.04, options.color_noise = 0.03, options.photometric = photometric;
+  options.voxel_size = 0.04, options.color_noise = 0.03, options.photometric = photometric, options.photometric_depth_check = depth_check;
   IcpOdometry odometry(options);
   std::array<double, 2> worst{};
   Pose first;
@@ -342,8 +344,10 @@ static std::array<double, 2> blind_wall_walk(bool photometric, bool narrow = fal
     std::vector<std::array<std::uint8_t, 3>> colors;
     const Pose camera = compose(body, kBaseFromCamera);
     for (const auto& p : points) {
-      const double along = rotate(camera, {p[0], p[1], p[2]})[0] + camera.translation[0], line = std::abs(std::remainder(along - 0.2, 1.0));
-      const auto light = static_cast<std::uint8_t>((line < 0.01 ? 170.0 : 120.0) * (1.0 + 0.1 * std::min(t, 3.0)));
+      const V3 q = rotate(camera, {p[0], p[1], p[2]});
+      const double along = q[0] + camera.translation[0], line = std::abs(std::remainder(along - 0.2, 1.0));
+      const bool post = posts && q[1] + camera.translation[1] < 0.9;
+      const auto light = static_cast<std::uint8_t>((post ? 60.0 : line < 0.01 ? 170.0 : 120.0) * (1.0 + 0.1 * std::min(t, 3.0)));
       if (narrow && std::abs(p[0]) > 0.7F * p[2]) colors.push_back({0, 0, 0});
       else colors.push_back({light, light, light});
     }
@@ -352,7 +356,7 @@ static std::array<double, 2> blind_wall_walk(bool photometric, bool narrow = fal
     const Pose found = compose(first, odometry.pose());
     worst[0] = std::max(worst[0], std::abs(found.translation[0] - body.translation[0])), worst[1] = std::max(worst[1], angle_between(found, body));
   }
-  std::cout << "    icp_odometry blind wall (photometric " << photometric << ", narrow color " << narrow << "): walked " << x << " m, worst along " << worst[0] << " m, angle " << worst[1] / kDeg << " deg\n";
+  std::cout << "    icp_odometry blind wall (photometric " << photometric << ", narrow color " << narrow << ", posts " << posts << ", depth check " << depth_check << "): walked " << x << " m, worst along " << worst[0] << " m, angle " << worst[1] / kDeg << " deg\n";
   return worst;
 }
 
@@ -361,6 +365,36 @@ SRF_TEST(icp_odometry_picture_holds_a_blind_wall) {
   CHECK(shape[0] > 0.2 || shape[1] > 4.0 * kDeg);  // 모양 (+ 복셀 색) 만으로는 못 잡는다
   CHECK(picture[0] < 0.05);
   CHECK(picture[1] < 1.0 * kDeg);
+}
+
+SRF_TEST(icp_odometry_depth_check_drops_hidden_key_points) {
+  const auto off = blind_wall_walk(true, false, true), on = blind_wall_walk(true, false, true, true);
+  CHECK(on[0] < 0.03 && on[1] < 2.0 * kDeg);
+  CHECK(on[0] <= off[0]);
+}
+
+// 짝 거르기를 켜도 방을 걷는 자리가 나빠지지 않고, 정말 다른 짝을 쓴다
+static std::array<double, 2> filtered_walk(double normal_angle, bool edges) {
+  std::mt19937 random(7);
+  IcpOdometry::Options options = on_cpu();
+  options.voxel_size = 0.04, options.max_normal_angle = normal_angle, options.reject_depth_edges = edges;
+  IcpOdometry odometry(options);
+  const auto truth = handheld_trajectory(120, 1.0 / 30.0);
+  double worst = 0.0, pairs = 0.0;
+  for (std::size_t k = 0; k < truth.size(); ++k) {
+    odometry.add_frame(depth_cloud(kRoom, truth[k], random, true), kBaseFromCamera, static_cast<double>(k) / 30.0);
+    worst = std::max(worst, distance(compose(truth[0], odometry.pose()), truth[k]));
+    pairs += odometry.correspondences() / 120.0;
+  }
+  std::cout << "    icp_odometry pair filters (normal " << normal_angle / kDeg << " deg, edges " << edges << "): worst " << worst << " m, pairs " << pairs << "\n";
+  return {worst, pairs};
+}
+
+SRF_TEST(icp_odometry_pair_filters_keep_a_walk) {
+  const auto off = filtered_walk(0.0, false), normal = filtered_walk(45.0 * kDeg, false), edges = filtered_walk(0.0, true);
+  CHECK(normal[1] < off[1] && normal[1] > 0.8 * off[1]);
+  CHECK(edges[1] < off[1] && edges[1] > 0.7 * off[1]);
+  CHECK(normal[0] < off[0] + 0.02 && edges[0] < off[0] + 0.02);
 }
 
 // rgb 0 은 검정이 아니라 "색 없음" 이다: 카메라를 따라다니는 화각 가장자리가 무늬가 되면 안 움직인 줄 안다
