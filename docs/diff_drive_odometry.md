@@ -96,7 +96,7 @@ The current estimate can also be read directly from the node: `odometry.x()`, `y
 
 ## Differences from ROS 2
 
-- In ROS 2, `ros2_control`'s `diff_drive_controller` usually publishes odometry as well. SRF also has a [DiffDriveController on the control side](https://github.com/dooboostore-robotics/srf-engine/blob/main/docs/control/README.md), but this node is standalone and works **anywhere `joint_states` is available** (for hardware drivers that only publish wheel angles).
+- In ROS 2, `ros2_control`'s `diff_drive_controller` usually publishes odometry as well. SRF also has a [DiffDriveController on the control side](https://github.com/dooboostore-robotics/srf-control/blob/main/docs/control.md), but this node is standalone and works **anywhere `joint_states` is available** (for hardware drivers that only publish wheel angles).
 - Encoder reset (jump) filtering and "lower covariance when stationary" are built in.
 
 ## Caveats and limitations
