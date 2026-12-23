@@ -21,10 +21,13 @@
 #include "srf_engine/math.hpp"
 #include "srf_engine/qos.hpp"
 #include "srf_localization/nodes/diff_drive_odometry_node.hpp"
+#include "visual_imu.hpp"
 
 namespace srf_localization {
 
 using namespace srf_engine;
+
+
 
 namespace {
 
@@ -53,6 +56,20 @@ constexpr double kLostDecay = 0.5;  // 실패한 장마다 속도에 곱한다
 constexpr double kNoiseMargin = 2.0;  // 헤시안에서 예상 잡음의 이 배를 뺀다 (깊이 잡음은 이웃끼리 뭉쳐 식보다 크다: 맨벽 방향의 정보 / 잡음은 1.1 – 2.6)
 constexpr double kAcceleration = 2.0;         // 손에 든 몸의 가속 (m/s²): 등속 예측이 한 장에 이만큼 (× dt²) 어긋난다
 constexpr double kAngularAcceleration = 5.0;  // 돌기 (rad/s²)
+// imu_fusion: 자이로 · 이동의 필터. 교실 · 사무실 시뮬 7 판에서 골랐다 (채점은 따로 둔 2 판)
+constexpr double kPointSigma = 0.03;  // ICP 의 정보 = JᵀWJ / 이것² (m): 점들의 잡음은 뭉쳐 있어 한 점의 잡음보다 크게 본다
+constexpr double kImuNoiseMargin = 1.0;  // 이때는 헤시안에서 예상 잡음만큼만 뺀다: 남은 약한 정보도 이동의 필터가 여러 장에 걸쳐 쓴다
+constexpr double kMountStart = 3.0 * 3.14159265358979323846 / 180.0, kLateStart = 0.01;  // 처음 σ (rad/s, rad, s)
+constexpr double kBiasKnown = 0.006;  // bias 의 σ 가 이 안이어야 회전을 자이로에 맡긴다 (rad/s): 두어 초 가만히 들면 된다
+constexpr double kGyroScale = 0.003;  // 자이로 눈금의 오차 (돈 양에 대한 비)
+constexpr double kIcpTurnSigma = 0.007, kIcpTurnClump = 3.0;  // 가만히 있을 때 ICP 방향의 흔들림: 가장 작은 σ (rad), 잰 분산에 곱하는 값 (장끼리 뭉친다)
+constexpr double kIcpTurnWalk = 0.008, kIcpTurnGain = 0.02;   // 움직일 때 ICP 방향이 밀리는 양 (rad/√s), 돈 양에 대한 비
+constexpr double kHandSpeed = 0.8, kHandWalk = 0.5;  // 손에 든 카메라의 속도의 σ (m/s), 속도가 바뀌는 양 (m/s/√s)
+constexpr double kPlainSigma = 0.005;  // prior 없이 푼 ICP 의 자리의 σ (m)
+constexpr double kBlindSigma = 0.05;   // 자리의 σ 가 이보다 크면 안 보이는 방향이 있다고 알린다 (m)
+constexpr double kImuPatience = 0.3;   // IMU 가 이만큼 (s) 안 오면 기다리지 않는다
+constexpr std::size_t kWaitForImu = 5;  // 이만큼 밀리면 IMU 없이 푼다 (장)
+constexpr double kStillTurn = 0.15, kStillSpeed = 0.1, kStillTime = 0.3;  // 이 시간 (s) 고른 속도가 이보다 느리면 가만히 든 것 (rad/s, m/s). 손 떨림은 들어도 된다
 constexpr double kDegenerateRatio = 1e-3;  // 헤시안 고유값이 가장 큰 것의 이 배 미만이면 안 보이는 방향
 
 V3 mul(const M3& r, const V3& v) {
@@ -989,7 +1006,7 @@ using M6 = std::array<double, 36>;
 //   2) 예측 (σ = scale) 과 정보로 가중해 푼다. 정보 i 인 방향의 이득 α = i/(1 + i): 0 이면 예측 그대로, 크면 ICP 그대로
 // follow: 고침 (추정 − 예측) 중 속도에 넣을 몫 β/α (푼 축끼리만 쓴다). β = 2(2 − α) − 4√(1 − α) 는 등속 칼만 필터의 정상 이득 (Kalata 1984) —
 //   정보가 약한 방향의 흔들리는 고침을 그대로 속도로 삼으면 (β = α) 다음 예측이 그것을 끌고 가 치우침이 장마다 커진다
-bool blend_step(const M6& hessian, const M6& noise, const V6& gradient, const V6& away, const std::array<bool, 6>& free, const V6& scale, V6& delta, M6& follow) {
+bool remove_noise(const M6& hessian, const M6& noise, const V6& gradient, const std::array<bool, 6>& free, const V6& scale, double margin, M6& clean, V6& clean_g) {  // 위의 1)
   M6 h{}, l{}, white{};
   V6 g{};
   double top = 0.0;
@@ -1026,10 +1043,9 @@ bool blend_step(const M6& hessian, const M6& noise, const V6& gradient, const V6
   M6 v{};
   jacobi_eigen6(white, ratio, v);
   g = whiten(g);
-  M6 clean{};
-  V6 clean_g{};
+  clean.fill(0.0), clean_g.fill(0.0);
   for (int k = 0; k < 6; ++k) {
-    const double keep = ratio[k] - kNoiseMargin;
+    const double keep = ratio[k] - margin;
     if (keep <= 0.0) continue;
     V6 q{};  // L v_k
     double along = 0.0;
@@ -1042,6 +1058,12 @@ bool blend_step(const M6& hessian, const M6& noise, const V6& gradient, const V6
       for (int b = 0; b < 6; ++b) clean[a * 6 + b] += keep * q[a] * q[b];
     }
   }
+  return true;
+}
+bool blend_step(const M6& hessian, const M6& noise, const V6& gradient, const V6& away, const std::array<bool, 6>& free, const V6& scale, V6& delta, M6& follow) {
+  M6 clean{};
+  V6 clean_g{};
+  if (!remove_noise(hessian, noise, gradient, free, scale, kNoiseMargin, clean, clean_g)) return false;
   V6 info{};
   M6 u{};
   jacobi_eigen6(clean, info, u);
@@ -1077,6 +1099,211 @@ void move(Pose& pose, const V6& delta) {
   pose.rotation = mul(exp_so3({delta[3], delta[4], delta[5]}), pose.rotation);
   for (int a = 0; a < 3; ++a) pose.translation[a] += delta[a];
 }
+
+// 자이로가 주는 회전의 prior: 상태 [방향 오차 (지도 축, 왼쪽 곱), bias, 붙은 각도 오차 (base 축, 왼쪽 곱), 시각 차] 의 오차 칼만 필터.
+// ICP 의 최소제곱에 방향의 prior 로 들어가고 (FAST-LIO, Xu & Zhang 2021), ICP 가 고친 만큼 나머지도 고친다. 붙은 각도 · 시각 차를 같이 푸는 것은 VINS-Mono (Qin 2018)
+class GyroFilter {
+ public:
+  static constexpr int kSize = 10;
+  std::deque<visual::ImuSample> samples;
+  visual::ImuNoise noise;
+  M3 mount{1, 0, 0, 0, 1, 0, 0, 0, 1};  // base_from_imu
+  V3 bias{};
+  double late = 0.0;
+  bool mounted = false;
+  M3 attitude{1, 0, 0, 0, 1, 0, 0, 0, 1};  // 지도에서 본 방향 (자이로로 잇고 ICP 로 고친 것)
+
+  GyroFilter() {
+    for (int a = 0; a < 3; ++a) at(a, a) = 1e-4 /* 0.6°: 지도의 첫 장 자체가 흔들려 있다 */, at(a + 6, a + 6) = kMountStart * kMountStart;
+    at(9, 9) = kLateStart * kLateStart;
+  }
+  void start_bias(double sigma) {  // 돌기 전에 한 번: 처음 영점의 σ (rad/s)
+    for (int a = 3; a < 6; ++a) at(a, a) = sigma * sigma;
+  }
+  // 방향을 from 에서 to 로 자이로로 잇는다. 표본이 모자라면 false (그 뒤 방향은 settle 로 준다)
+  bool advance(double from, double to) {
+    using namespace visual;
+    const M3 map_from_base = attitude;
+    Preintegration pre(bias, {});
+    if (!mounted || !integrate(samples, pre, from + late, to + late, noise)) {
+      for (int a = 0; a < 3; ++a)
+        for (int b = 0; b < kSize; ++b) at(a, b) = at(b, a) = a == b ? 1e-4 : 0.0;
+      return false;
+    }
+    const M3 turn = mount * pre.r * visual::t(mount);
+    const V3 w0 = rate(from + late), w1 = rate(to + late);
+    const M3 by_bias = map_from_base * (mount * (pre.r * pre.r_bg)), by_mount = map_from_base * (visual::kIdentity + (-1.0) * turn);
+    const V3 by_late = map_from_base * (mount * (pre.r * w1 - w0));
+    std::array<double, kSize * kSize> f{}, half{}, next{};
+    for (int a = 0; a < kSize; ++a) f[a * kSize + a] = 1.0;
+    for (int a = 0; a < 3; ++a) {
+      for (int b = 0; b < 3; ++b) f[a * kSize + 3 + b] = by_bias[a * 3 + b], f[a * kSize + 6 + b] = by_mount[a * 3 + b];
+      f[a * kSize + 9] = by_late[a];
+    }
+    for (int a = 0; a < kSize; ++a)
+      for (int k = 0; k < kSize; ++k)
+        if (f[a * kSize + k] != 0.0)
+          for (int b = 0; b < kSize; ++b) half[a * kSize + b] += f[a * kSize + k] * p[k * kSize + b];
+    for (int a = 0; a < kSize; ++a)
+      for (int b = 0; b < kSize; ++b)
+        for (int k = 0; k < kSize; ++k) next[a * kSize + b] += half[a * kSize + k] * f[b * kSize + k];
+    p = next;
+    const double dt = to - from, angle = norm(visual::log_so3(pre.r));
+    for (int a = 0; a < 3; ++a) at(a, a) += noise.gyro * noise.gyro * dt + kGyroScale * kGyroScale * angle * angle, at(a + 3, a + 3) += noise.gyro_walk * noise.gyro_walk * dt;
+    while (samples.size() > 2 && samples[1].time < to + late - 0.2) samples.pop_front();
+    attitude = orthonormal(map_from_base * turn);
+    const V3 w = (1.0 / dt) * visual::log_so3(turn);
+    const double follow = dt / (dt + kStillTime);
+    slow_ = slow_ + follow * (w - slow_);
+    turning = norm(slow_), fastest = norm(w), step_ = dt;
+    return true;
+  }
+  double turning = 0.0, fastest = 0.0;  // 회전 속도 (rad/s): 떨림을 고른 것, 이번 장
+  // bias 를 이만큼 안다: 모르는 채로 방향을 맡기면 ICP 보다 빨리 돈다
+  [[nodiscard]] bool known() const { return std::max({sigma(3), sigma(4), sigma(5)}) < kBiasKnown; }
+  [[nodiscard]] M3 information() const { return inverse3(block()); }  // 방향 prior 의 정보 (rad⁻²)
+  [[nodiscard]] M3 covariance() const { return block(); }
+  // 자이로 없이 푼 ICP 의 방향으로 bias 를 잰다. 가만히 있으면 지도가 멈춰 있어 bias 가 보이고, 움직이면 ICP 자체가 밀려 조금만 배운다
+  void measure(const M3& icp, double dt, bool still) {
+    using namespace visual;
+    if (!still) for (int a = 0; a < 3; ++a) at(a, a) += kIcpTurnWalk * kIcpTurnWalk * dt;
+    const V3 left = visual::log_so3(icp * visual::t(attitude));
+    noise_ += dt / (dt + 1.0) * (visual::dot(left, left) / 3.0 - noise_);  // ICP 의 흔들림은 장면마다 다르고 (0.1 – 0.5°) 여남은 장씩 뭉친다
+    const double r = std::max(kIcpTurnSigma * kIcpTurnSigma, kIcpTurnClump * noise_);
+    // 지도째 돌아갔다 (ICP 가 미끄러졌다): 방향만 따라가고 bias 는 그대로
+    if (const double far = visual::dot(left, left); far > 16.0 * (at(0, 0) + at(1, 1) + at(2, 2) + 3.0 * kIcpTurnSigma * kIcpTurnSigma))
+      for (int a = 0; a < 3; ++a) at(a, a) += far;
+    apply(left, r * kIdentity, 0.0, -1.0);
+  }
+  // 방향의 prior 를 넣어 푼 ICP 의 답을 받는다. seen: ICP 가 혼자 가진 방향의 정보 (rad⁻²).
+  // 지도가 이 방향으로 쌓이니 ICP 는 천천히 도는 것을 따라온다 → bias 는 곧게 걸을 때 장마다 되돌리는 양에서, ICP 의 방향이 밀리는 만큼 (kIcpTurnWalk) 만 믿고 배운다
+  void settle(const M3& icp, const M3& seen) {
+    using namespace visual;
+    const V3 moved = visual::log_so3(icp * visual::t(attitude));
+    const M3 r = inverse3(seen + kIdentity), before = block();  // 1 rad⁻²: 아주 안 보이는 방향이 있어도 풀리게
+    const V3 left = moved + r * (inverse3(before) * moved);
+    const double walk = kIcpTurnWalk * kIcpTurnWalk * step_, turned = kIcpTurnGain * fastest * step_;
+    apply(left, r, turning < kStillTurn ? walk : -1.0, walk + turned * turned);
+    attitude = icp;
+  }
+
+ private:
+  V3 slow_{};
+  double noise_ = 0.0, step_ = 0.0;
+  // 방향을 left 만큼 다르게 쟀다 (공분산 r). 이득을 그대로 넣는 Joseph 꼴이라 (bias 의 이득이 최적이 아니어도) 공분산이 음수가 되지 않는다.
+  // for_bias · for_mount: bias 와 붙은 각도 (· 시각 차) 를 배울 때 더 있다고 보는 잡음 (rad²), 음수 = 안 배운다
+  void apply(const V3& left, const M3& r, double for_bias, double for_mount) {
+    using namespace visual;
+    const auto extra = [&](int row) { return row < 3 ? 0.0 : row < 6 ? for_bias : for_mount; };
+    const auto gain = [&](double more) { return inverse3(block() + r + std::max(0.0, more) * kIdentity); };
+    const std::array<M3, 3> gains{gain(0.0), gain(for_bias), gain(for_mount)};
+    std::array<double, kSize * 3> k{};
+    for (int a = 0; a < kSize; ++a) {
+      if (extra(a) < 0.0) continue;
+      const M3& g = gains[static_cast<std::size_t>(std::min(a / 3, 2))];
+      for (int b = 0; b < 3; ++b)
+        for (int c = 0; c < 3; ++c) k[a * 3 + b] += at(a, c) * g[c * 3 + b];
+    }
+    std::array<double, kSize> dx{};
+    for (int a = 0; a < kSize; ++a)
+      for (int b = 0; b < 3; ++b) dx[a] += k[a * 3 + b] * left[b];
+    attitude = orthonormal(visual::exp_so3(V3{dx[0], dx[1], dx[2]}) * attitude);
+    for (int a = 0; a < 3; ++a) bias[a] += dx[a + 3];
+    mount = orthonormal(visual::exp_so3(V3{dx[6], dx[7], dx[8]}) * mount), late += dx[9];
+    // (I − K H) P (I − K H)ᵀ + K R Kᵀ, H = [I 0]
+    std::array<double, kSize * kSize> half{}, next{};
+    for (int a = 0; a < kSize; ++a)
+      for (int b = 0; b < kSize; ++b) {
+        half[a * kSize + b] = at(a, b);
+        for (int c = 0; c < 3; ++c) half[a * kSize + b] -= k[a * 3 + c] * at(c, b);
+      }
+    for (int a = 0; a < kSize; ++a)
+      for (int b = 0; b < kSize; ++b) {
+        double v = half[a * kSize + b];
+        for (int c = 0; c < 3; ++c) {
+          v -= half[a * kSize + c] * k[b * 3 + c];
+          for (int d = 0; d < 3; ++d) v += k[a * 3 + c] * r[c * 3 + d] * k[b * 3 + d];
+          v += std::max(0.0, std::min(extra(a), extra(b))) * k[a * 3 + c] * k[b * 3 + c];
+        }
+        next[a * kSize + b] = v;
+      }
+    for (int a = 0; a < kSize; ++a)
+      for (int b = 0; b < kSize; ++b) at(a, b) = 0.5 * (next[a * kSize + b] + next[b * kSize + a]);
+  }
+
+ public:
+  [[nodiscard]] double sigma(int i) const { return std::sqrt(p[i * kSize + i]); }
+
+  static M3 inverse3(const M3& m) {
+    const V3 a{m[0], m[1], m[2]}, b{m[3], m[4], m[5]}, c{m[6], m[7], m[8]}, bc = visual::cross(b, c), ca = visual::cross(c, a), ab = visual::cross(a, b);
+    const double d = 1.0 / visual::dot(a, bc);
+    return {d * bc[0], d * ca[0], d * ab[0], d * bc[1], d * ca[1], d * ab[1], d * bc[2], d * ca[2], d * ab[2]};
+  }
+
+ private:
+  std::array<double, kSize * kSize> p{};
+  double& at(int a, int b) { return p[static_cast<std::size_t>(a * kSize + b)]; }
+  [[nodiscard]] M3 block() const {
+    M3 m;
+    for (int a = 0; a < 3; ++a)
+      for (int b = 0; b < 3; ++b) m[a * 3 + b] = p[a * kSize + b];
+    return m;
+  }
+  [[nodiscard]] V3 rate(double time) const {  // 이 시각의 각속도 (bias 뺀 것)
+    using namespace visual;
+    const auto next = std::lower_bound(samples.begin(), samples.end(), time, [](const ImuSample& s, double t) { return s.time < t; });
+    if (next == samples.end()) return samples.back().gyro - bias;
+    if (next == samples.begin()) return next->gyro - bias;
+    const auto& a = *(next - 1);
+    return a.gyro + ((time - a.time) / (next->time - a.time)) * (next->gyro - a.gyro) - bias;
+  }
+};
+
+// 센서 자리의 이동 (지도 축): 자리 · 속도의 칼만 필터. 속도는 손에 든 사람의 것 (Singer 1970): 마구 바뀌고, 오래 못 보면 0 쪽으로 준다 —
+// 안 보이는 쪽으로 잘못 잡은 속도가 끝없이 가지 않게. 못 본 동안 공분산이 자라, 다시 보이면 그만큼 ICP 를 따른다
+class SensorMotion {
+ public:
+  V3 position{}, velocity{};
+
+  void start(const V3& at) { position = at, velocity = {}, pp_ = scaled(1e-6), pv_ = {}, vv_ = scaled(kHandSpeed * kHandSpeed); }
+  void advance(double dt) {
+    using namespace visual;
+    const double tau = 2.0 * kHandSpeed * kHandSpeed / (kHandWalk * kHandWalk), keep = std::exp(-dt / tau), reach = tau * (1.0 - keep), q = kHandWalk * kHandWalk;
+    position = position + reach * velocity, velocity = keep * velocity;
+    pp_ = pp_ + reach * (pv_ + visual::t(pv_)) + (reach * reach) * vv_ + scaled(q * dt * dt * dt / 3.0);
+    pv_ = keep * (pv_ + reach * vv_) + scaled(q * dt * dt / 2.0);
+    vv_ = (keep * keep) * vv_ + scaled(q * dt);
+  }
+  [[nodiscard]] M3 information() const { return GyroFilter::inverse3(pp_); }
+  // 센서가 at 에 있다고 풀었다. seen: ICP 가 혼자 가진 이동의 정보 (m⁻²)
+  void settle(const V3& at, const M3& seen) {
+    using namespace visual;
+    velocity = velocity + visual::t(pv_) * (information() * (at - position));
+    position = at;
+    const M3 gain = seen * GyroFilter::inverse3(pp_ * seen + kIdentity), pg = pp_ * gain, vg = visual::t(pv_) * gain;
+    vv_ = vv_ + (-1.0) * (vg * pv_), pv_ = pv_ + (-1.0) * (pg * pv_), pp_ = pp_ + (-1.0) * (pg * pp_);
+    pp_ = 0.5 * (pp_ + visual::t(pp_)), vv_ = 0.5 * (vv_ + visual::t(vv_));
+  }
+  // prior 없이 푼 자리로 잰다 (σ m). 자세는 그 자리 그대로다
+  void measure(const V3& at, double sigma) {
+    using namespace visual;
+    const V3 y = GyroFilter::inverse3(pp_ + scaled(sigma * sigma)) * (at - position);
+    settle(position + pp_ * y, scaled(1.0 / (sigma * sigma)));
+    position = at;
+  }
+  // 못 맞췄다 · 자이로 없이 지났다
+  void place(const V3& at) { position = at; }
+  [[nodiscard]] const M3& covariance() const { return pp_; }  // 자리 (m²)
+  // 가장 모르는 방향의 분산: 가장 작은 고유값의 방향은 −P 에서 찾는다
+  [[nodiscard]] double widest() const {
+    const V3 n = smallest_eigenvector(visual::operator*(-1.0, pp_));
+    return dot(n, mul(pp_, n));
+  }
+
+ private:
+  M3 pp_{}, pv_{}, vv_{};  // cov(자리, 자리) · cov(자리, 속도) · cov(속도, 속도)
+  static M3 scaled(double s) { return {s, 0, 0, 0, s, 0, 0, 0, s}; }
+};
 
 struct IcpOdometry::Impl {
   explicit Impl(Options o) : options(o), pool(o.threads == 0 ? std::max(1U, std::thread::hardware_concurrency()) : o.threads) { select_device(); }
@@ -1198,6 +1425,15 @@ struct IcpOdometry::Impl {
   std::array<double, 36> covariance{};
   bool degenerate = false;
   double frame_dt = 0.0;  // 지난 장에서 이번 장까지 (s)
+  GyroFilter gyro;
+  SensorMotion motion;
+  struct MotionPrior {
+    M3 turn, move;  // 방향 · 센서 자리의 정보 (rad⁻², m⁻²)
+  };
+  std::optional<MotionPrior> motion_prior;  // 이번 장을 자이로로 푼다 (없으면 전과 같이)
+  bool still = false;            // 가만히 서 있다 (자이로와 센서 자리의 속도로)
+  M6 seen{};                     // 마지막 고운 반복에서 ICP 가 혼자 가진 정보 (잡음을 뺀 것, 자세의 단위)
+  V3 slow_velocity{};            // 센서 자리의 속도에서 떨림을 고른 것 (지도 축, m/s)
   M6 follow{};            // solution_remapping: 고침 중 속도에 넣을 몫 (blend_step)
 
   [[nodiscard]] double sigma() const {
@@ -1220,6 +1456,22 @@ struct IcpOdometry::Impl {
   [[nodiscard]] V3 sensor() const {
     const V3 s = mul(pose.rotation, origin);
     return {s[0] + pose.translation[0], s[1] + pose.translation[1], s[2] + pose.translation[2]};
+  }
+
+  // 폰이 붙은 각도를 걷다가 알았다 (set_imu_mount 가 늦게 불렸다): 지나온 장의 ICP 방향으로 bias 를 배운다 — 처음에 가만히 든 때가 거기 있다
+  struct Past {
+    double stamp;
+    M3 rotation;
+    double speed2;  // 떨림을 고른 속도²
+  };
+  std::vector<Past> past;
+  void catch_up() {
+    for (std::size_t i = 0; i < past.size(); ++i) {
+      const double dt = i > 0 ? past[i].stamp - past[i - 1].stamp : 0.0;
+      if (dt > 0.0 && gyro.advance(past[i - 1].stamp, past[i].stamp)) gyro.measure(past[i].rotation, dt, gyro.turning < kStillTurn && gyro.fastest < 4.0 * kStillTurn && past[i].speed2 < kStillSpeed * kStillSpeed);
+      else gyro.attitude = past[i].rotation;
+    }
+    past.clear();
   }
 
   // 이번 장의 점 (base 좌표) 에서 바닥 평면을 찾는다: 굵은 지도의 면 법선을 후보로, 나란한 점이 가장 많은 평면을 고르고 그 점들로 다시 맞춘다.
@@ -1782,7 +2034,7 @@ struct IcpOdometry::Impl {
     double beta = -1.0;  // Kinematic-ICP: 바퀴 예측에서의 평균 잔차² 의 역수 (첫 반복에서 정한다)
     match.ground = ground;
     match.plain = wheel;
-    match.noise = options.solution_remapping && !wheel;
+    match.noise = (options.solution_remapping || motion_prior) && !wheel;
     if (shade != nullptr) match.shade = shade, match.geometry = geometry, match.color_noise = options.color_noise;
     if (ground && options.flat_floor) match.floor_height = floor_height;
     const unsigned chunks = pool.size();
@@ -1863,6 +2115,38 @@ struct IcpOdometry::Impl {
       }
       if (options.photometric) add_picture(estimate, fine == 0 ? 1 : 0, match.kernel, total);
       if (options.level_to_planes && leveled) add_upright(estimate, total);
+      if (motion_prior) {  // 잡음을 뺀 ICP 의 정보 + 자이로 · 이동의 prior (FAST-LIO, Xu & Zhang 2021)
+        V6 gradient{}, clean_g{}, step{};
+        M6 clean{};
+        for (int a = 0; a < 6; ++a) gradient[a] = -total.jtr[a];
+        bool finite = remove_noise(total.jtj, total.noise, gradient, free, {1, 1, 1, 1, 1, 1}, kImuNoiseMargin, clean, clean_g);
+        const double unit = 1.0 / (kPointSigma * kPointSigma);
+        for (double& v : clean) v *= unit;
+        for (double& v : clean_g) v *= unit;
+        if (fine != 0) seen = clean;
+        // 남은 것: 방향 θ, 센서 자리 s = t + R·o. ds = dt − [R·o]× dθ
+        using namespace visual;
+        const V3 arm = estimate.rotation * origin, turned = visual::log_so3(estimate.rotation * visual::t(prediction.rotation));
+        const V3 moved = estimate.translation + arm - motion.position, pull = motion_prior->move * moved, twist = motion_prior->turn * turned, lever = visual::cross(arm, pull);
+        const M3 across = -1.0 * hat(arm), mixed = motion_prior->move * across, both = visual::t(across) * mixed;
+        for (int a = 0; a < 3; ++a) {
+          clean_g[a] -= pull[a], clean_g[a + 3] -= twist[a] + lever[a];
+          for (int b = 0; b < 3; ++b) {
+            clean[a * 6 + b] += motion_prior->move[a * 3 + b], clean[a * 6 + b + 3] += mixed[a * 3 + b], clean[(b + 3) * 6 + a] += mixed[a * 3 + b];
+            clean[(a + 3) * 6 + b + 3] += motion_prior->turn[a * 3 + b] + both[a * 3 + b];
+          }
+        }
+        finite = finite && solve6(clean, clean_g, step);
+        double norm = 0.0;
+        for (double d : step) finite = finite && std::isfinite(d), norm += d * d;
+        if (!finite) {
+          total.count = -1;
+          break;
+        }
+        move(estimate, step);
+        if (std::sqrt(norm) < convergence) break;
+        continue;
+      }
       if (match.noise) {
         V6 gradient{}, step{};
         for (int a = 0; a < 6; ++a) gradient[a] = -total.jtr[a];
@@ -1913,6 +2197,16 @@ struct IcpOdometry::Impl {
     degenerate = false;
     if (!success) {
       for (int i = 0; i < 6; ++i) covariance[i * 7] = kLostVariance;
+      return;
+    }
+    if (motion_prior) {  // 필터가 아는 만큼: 못 보는 방향은 못 본 동안 자란다. 자세의 점 t = s − R·o 로 옮긴다 (dt = ds + [R·o]× dθ)
+      using namespace visual;
+      const M3 turn = gyro.covariance(), across = hat(mul(pose.rotation, origin)), mixed = across * turn, place = motion.covariance() + mixed * visual::t(across);
+      for (int a = 0; a < 3; ++a)
+        for (int b = 0; b < 3; ++b)
+          covariance[a * 6 + b] = place[a * 3 + b], covariance[a * 6 + b + 3] = covariance[(b + 3) * 6 + a] = mixed[a * 3 + b], covariance[(a + 3) * 6 + b + 3] = turn[a * 3 + b];
+      degenerate = motion.widest() > kBlindSigma * kBlindSigma;
+      for (int i = 0; i < 6; ++i) covariance[i * 7] = std::max(covariance[i * 7], kVariance);
       return;
     }
     const double arm = std::max(frame_range, 0.5);
@@ -2014,7 +2308,7 @@ struct IcpOdometry::Impl {
     // 바닥이 안 보인 장: hold_tilt 면 LeGO-LOAM 처럼 z · roll · pitch 를 앞 값으로 두고, 아니면 2 단계가 6 자유도를 다 푼다 (벽 · 모서리로 —
     // 손에 든 카메라는 바닥이 안 보이는 동안에도 기울기가 바뀐다)
     const std::array<bool, 6>& free = ground_used || (ground != nullptr && options.hold_tilt) ? kPlanarDof : kAllDof;
-    Pose estimate = ground != nullptr ? start : search_yaw(coarse_source, start);
+    Pose estimate = ground != nullptr || motion_prior ? start : search_yaw(coarse_source, start);
     const Pose searched = estimate;
     // 거칠게 먼저: 예측이 크게 틀린 때 (갑자기 돌기 시작 · 빨리 돈다) 를 끌어온 뒤 적응 문턱으로 다듬는다.
     //   1) 굵은 지도 (복셀 ×4, 이웃 ±1 칸 = 수십 cm) 2) 고운 지도 이웃 ±2 칸 (넷에 하나만 — 125 칸이라 비싸다) 3) 고운 지도 ±1 칸
@@ -2172,7 +2466,19 @@ struct IcpOdometry::Impl {
   }
 };
 
-IcpOdometry::IcpOdometry(Options options) : impl_(std::make_unique<Impl>(options)) {}
+IcpOdometry::IcpOdometry(Options options) : impl_(std::make_unique<Impl>(options)) {
+  impl_->gyro.noise.gyro = options.gyro_noise_density, impl_->gyro.noise.gyro_walk = options.gyro_random_walk, impl_->gyro.start_bias(options.gyro_bias_sigma);
+}
+void IcpOdometry::set_imu_mount(const Pose& base_from_imu) { impl_->gyro.mount = base_from_imu.rotation, impl_->gyro.mounted = true; }
+void IcpOdometry::add_imu(double stamp, const std::array<double, 3>& gyro) {
+  auto& samples = impl_->gyro.samples;
+  if (!samples.empty() && stamp < samples.back().time - 0.5) samples.clear();  // 시계가 새로 맞춰졌다 (폰을 다시 꽂음)
+  if (!samples.empty() && !(stamp > samples.back().time)) return;
+  samples.push_back({stamp, gyro, {}});
+  if (samples.size() > 20000) samples.pop_front();  // 붙은 각도를 알 때까지 (100 초 · 200 Hz)
+}
+bool IcpOdometry::imu_covers(double stamp) const { return !impl_->gyro.samples.empty() && impl_->gyro.samples.back().time >= stamp + impl_->gyro.late; }
+IcpOdometry::GyroState IcpOdometry::gyro() const { return {impl_->gyro.bias, impl_->gyro.mount, impl_->gyro.late, impl_->motion_prior.has_value(), impl_->still, std::max({impl_->gyro.sigma(3), impl_->gyro.sigma(4), impl_->gyro.sigma(5)})}; }
 IcpOdometry::~IcpOdometry() = default;
 const IcpOdometry::Pose& IcpOdometry::pose() const { return impl_->output; }
 const IcpOdometry::Pose* IcpOdometry::leveled() const { return impl_->just_leveled ? &impl_->level : nullptr; }
@@ -2261,7 +2567,24 @@ bool IcpOdometry::add_frame(const std::vector<std::array<float, 3>>& points, con
       for (auto& key : s.keys) key.clear();
     }
     // Kinematic-ICP: 첫 추정 = 지난 자세 · 바퀴 상대 이동
-    const Pose prediction = s.options.motion_model == MotionModel::wheel ? compose(s.pose, *wheel_motion) : s.predict(dt);
+    Pose prediction = s.options.motion_model == MotionModel::wheel ? compose(s.pose, *wheel_motion) : s.predict(dt);
+    s.motion_prior.reset();
+    bool heard = false;  // 이 장에 자이로가 있다
+    if (s.options.imu_fusion) {
+      if (s.gyro.mounted) s.catch_up();
+      heard = s.gyro.advance(s.stamp, stamp);
+      const double follow = dt / (dt + kStillTime);
+      for (int a = 0; a < 3; ++a) s.slow_velocity[a] += follow * (s.motion.velocity[a] - s.slow_velocity[a]);
+      if (dt > 1.0) s.motion.start(s.sensor());  // 오래 끊겼다: 속도를 모른다
+      s.motion.advance(dt);
+      s.still = heard && s.gyro.turning < kStillTurn && s.gyro.fastest < 4.0 * kStillTurn && dot(s.slow_velocity, s.slow_velocity) < kStillSpeed * kStillSpeed;
+      if (heard && !s.still && s.gyro.known()) {
+        prediction.rotation = s.gyro.attitude;
+        const V3 arm = mul(prediction.rotation, s.origin);  // 속도는 센서 자리에서 잇는다: base 는 카메라 아래라 고개만 돌려도 옆으로 간다
+        for (int a = 0; a < 3; ++a) prediction.translation[a] = s.motion.position[a] - arm[a];
+        s.motion_prior = {s.gyro.information(), s.motion.information()};
+      }
+    }
     const std::vector<V3> ground_source = downsample(ground_frame, 1.5 * s.options.voxel_size, &ground_frame_shade, colored ? &shades.ground : nullptr);
     const std::vector<V3> coarse_ground = downsample(ground_frame, kCoarseScale * s.options.voxel_size, &ground_frame_shade, colored ? &shades.coarse_ground : nullptr);
     // 연속 시간이면 바닥 (1 단계) 은 CT 뒤 왜곡 푼 점으로 (아래)
@@ -2334,8 +2657,30 @@ bool IcpOdometry::add_frame(const std::vector<std::array<float, 3>>& points, con
     if (s.options.ground_segmentation && !s.ground_used && s.options.hold_tilt) s.velocity[2] = s.velocity[3] = s.velocity[4] = 0.0;  // 바닥이 안 보였다: z · roll · pitch 는 앞 값 그대로 (LeGO-LOAM)
     s.pose = estimate;
     s.pose.rotation = to_rotation(to_quaternion(s.pose.rotation));  // 회전이 조금씩 비뚤어지는 것을 바로잡는다
+    if (s.options.imu_fusion) {
+      if (s.motion_prior && success) {
+        // ICP 가 혼자 아는 것: 방향은 이동을 소거하고, 자리는 방향 (자이로까지 넣은 것) 을 소거한 정규방정식 (슈어). (센서 자리, 방향) 으로 바꿔서: dt = ds + [R·o]× dθ
+        using namespace visual;
+        M3 ss{}, st{}, tt{};
+        for (int a = 0; a < 3; ++a)
+          for (int b = 0; b < 3; ++b) ss[a * 3 + b] = s.seen[a * 6 + b], st[a * 3 + b] = s.seen[a * 6 + b + 3], tt[a * 3 + b] = s.seen[(a + 3) * 6 + b + 3];
+        const M3 across = hat(mul(s.pose.rotation, s.origin));
+        tt = tt + visual::t(across) * (ss * across) + visual::t(across) * st + visual::t(st) * across, st = st + ss * across;
+        const M3 turn = tt + (-1.0) * (visual::t(st) * (GyroFilter::inverse3(ss + 1e-3 * kIdentity) * st));
+        const M3 place = ss + (-1.0) * (st * (GyroFilter::inverse3(tt + s.motion_prior->turn) * visual::t(st)));
+        s.gyro.settle(s.pose.rotation, turn);
+        s.motion.settle(s.sensor(), place);
+      } else {
+        if (success) s.motion.measure(s.sensor(), kPlainSigma);
+        else s.motion.place(s.sensor());
+        if (heard && success) s.gyro.measure(s.pose.rotation, dt, s.still);
+        else if (!heard) s.gyro.attitude = s.pose.rotation;
+        if (!s.gyro.mounted && success && s.past.size() < 4000) s.past.push_back({stamp, s.pose.rotation, dot(s.slow_velocity, s.slow_velocity)});
+      }
+    }
   } else {
     s.end_pose = s.pose;
+    s.motion.start(s.sensor());
   }
   if (s.options.photometric && colored) {
     const Pose since = compose(inverse(s.key_pose), s.pose);
@@ -2474,6 +2819,12 @@ IcpOdometryNode::IcpOdometryNode(Context& context, std::string name, std::map<st
       device_(declare_parameter<std::string>("device", "auto", read_only(), [](const std::string& value) {
         return value == "auto" || value == "cuda" || value == "gpu" || value == "mps" || value == "cpu";
       })),
+      enable_imu_fusion_(declare_parameter<bool>("enable_imu_fusion", false, read_only())),
+      imu_topic_(declare_parameter<std::string>("imu_topic", "imu/data", read_only(), [](const std::string& value) { return !value.empty(); })),
+      imu_time_offset_(declare_parameter<double>("imu_time_offset", 0.0, read_only())),
+      gyro_noise_density_(declare_parameter<double>("gyro_noise_density", IcpOdometry::Options{}.gyro_noise_density, read_only(), positive)),
+      gyro_random_walk_(declare_parameter<double>("gyro_random_walk", IcpOdometry::Options{}.gyro_random_walk, read_only(), positive)),
+      gyro_bias_sigma_(declare_parameter<double>("gyro_bias_sigma", IcpOdometry::Options{}.gyro_bias_sigma, read_only(), positive)),
       listener_(buffer_, *this),
       broadcaster_(*this) {
   if (min_range_.value() >= max_range_.value()) {
@@ -2489,6 +2840,9 @@ IcpOdometryNode::IcpOdometryNode(Context& context, std::string name, std::map<st
   if (photometric_.value() && (color_noise_.value() <= 0.0 || ground_segmentation_.value() || continuous_time_.value() || wheel)) {
     throw std::invalid_argument("IcpOdometry: photometric 은 color_noise 를 켜고, ground_segmentation · continuous_time · wheel 없이 켠다 (6 자유도에서만)");
   }
+  if (enable_imu_fusion_.value() && (ground_segmentation_.value() || solution_remapping_.value() || continuous_time_.value() || wheel)) {
+    throw std::invalid_argument("IcpOdometry: enable_imu_fusion 은 ground_segmentation · solution_remapping · continuous_time · wheel 없이 켠다 (6 자유도에서만)");
+  }
   if (level_to_floor_.value() && (ground_segmentation_.value() || continuous_time_.value() || wheel)) {
     throw std::invalid_argument("IcpOdometry: level_to_floor 는 ground_segmentation · continuous_time · wheel 없이 켠다 (6 자유도에서만)");
   }
@@ -2500,7 +2854,8 @@ IcpOdometryNode::IcpOdometryNode(Context& context, std::string name, std::map<st
                                                                  wheel ? IcpOdometry::MotionModel::wheel : IcpOdometry::MotionModel::constant_velocity,
                                                                  continuous_time_.value(), device_.value(), adaptive_weight_.value(),
                                                                  solution_remapping_.value(), color_noise_.value(), level_to_floor_.value(),
-                                                                 level_to_planes_.value(), photometric_.value()});
+                                                                 level_to_planes_.value(), photometric_.value(), enable_imu_fusion_.value(),
+                                                                 gyro_noise_density_.value(), gyro_random_walk_.value(), gyro_bias_sigma_.value()});
   logger().info("ICP odom: 짝 찾기 장치 %s", odometry_->device().c_str());
   if (wheel) {
     wheel_subscription_ = subscribe<msgs::Odometry>(wheel_odom_topic_.value(), [this](const msgs::Odometry& odometry) {
@@ -2509,13 +2864,71 @@ IcpOdometryNode::IcpOdometryNode(Context& context, std::string name, std::map<st
       wheel_received_ = true;
     });
   }
+  if (enable_imu_fusion_.value()) {
+    // IMU 는 노드의 줄 밖에서 받아 쌓는다: 구름이 푸는 것보다 빨리 오면 구름의 구독이 줄을 놓지 않아 IMU 콜백의 차례가 영영 안 온다.
+    // 노드가 아니라 함만 잡는다: 노드가 사라지는 동안 도는 콜백이 지워진 멤버를 만지지 않게
+    imu_subscription_ = subscribe<msgs::Imu>(imu_topic_.value(), [box = imu_box_](const msgs::Imu& imu) {
+      std::lock_guard<std::mutex> lock(box->mutex);
+      box->samples.push_back(imu);
+      if (box->samples.size() > 20000) box->samples.pop_front();
+    }, QoS{200}, CallbackGroup::Reentrant);
+    imu_wake_ = subscribe<msgs::Imu>(imu_topic_.value(), [this](const msgs::Imu&) { drain(); }, QoS{1});  // IMU 를 기다리던 구름을 푼다
+  }
   subscription_ = subscribe<msgs::PointCloud2>(
       points_topic_.value(), [this](const msgs::PointCloud2& cloud) { on_points(cloud); }, QOS_SENSOR_DATA);
 }
 
-IcpOdometryNode::~IcpOdometryNode() = default;
+IcpOdometryNode::~IcpOdometryNode() { shutdown(); }  // 멤버보다 먼저: IMU 는 카메라가 멈춘 뒤에도 와서, 지워진 멤버를 만지던 콜백이 앱을 죽였다
+
+void IcpOdometryNode::on_imu(const msgs::Imu& imu) {
+  last_imu_ = imu.header.stamp - imu_time_offset_.value();
+  if (!imu_mounted_ || imu.header.frame_id != imu_frame_) {
+    imu_frame_ = imu.header.frame_id;
+    try {
+      const auto mount = buffer_.lookup_transform(base_frame_.value(), imu_frame_).transform;
+      odometry_->set_imu_mount({to_rotation(mount.rotation), {}});
+      imu_mounted_ = true;
+    } catch (const std::exception& error) {
+      logger().warn_throttle(5.0, "%s → %s TF 가 없다: 자이로 없이 돈다 — %s", base_frame_.value().c_str(), imu_frame_.c_str(), error.what());
+    }
+  }
+  const auto& w = imu.angular_velocity;
+  if (std::isfinite(w.x + w.y + w.z)) odometry_->add_imu(last_imu_, {w.x, w.y, w.z});
+}
+
+void IcpOdometryNode::take_imu() {
+  std::deque<msgs::Imu> samples;
+  {
+    std::lock_guard<std::mutex> lock(imu_box_->mutex);
+    samples.swap(imu_box_->samples);
+  }
+  for (const auto& imu : samples) on_imu(imu);
+}
 
 void IcpOdometryNode::on_points(const msgs::PointCloud2& cloud) {
+  if (!enable_imu_fusion_.value()) {
+    process(cloud);
+    return;
+  }
+  waiting_.push_back(cloud);
+  drain();
+}
+
+void IcpOdometryNode::drain() {
+  for (;;) {
+    take_imu();
+    if (waiting_.empty()) return;
+    const double stamp = waiting_.front().header.stamp;
+    const bool silent = last_imu_ < 0.0 || stamp > last_imu_ + kImuPatience;
+    if (imu_mounted_ && !odometry_->imu_covers(stamp) && !silent && waiting_.size() <= kWaitForImu) return;  // 붙은 각도를 모르면 어차피 못 쓴다
+    if (silent) logger().warn_throttle(5.0, last_imu_ < 0.0 ? "%s 가 안 온다: 자이로 없이 푼다" : "%s 가 구름보다 %.1f 초 늦다: 자이로 없이 푼다", imu_topic_.value().c_str(), stamp - last_imu_);
+    const msgs::PointCloud2 cloud = std::move(waiting_.front());
+    waiting_.pop_front();
+    process(cloud);
+  }
+}
+
+void IcpOdometryNode::process(const msgs::PointCloud2& cloud) {
   const double stamp = cloud.header.stamp;
   IcpOdometry::Pose base_from_cloud;
   if (cloud.header.frame_id != base_frame_.value()) {
@@ -2561,6 +2974,16 @@ void IcpOdometryNode::on_points(const msgs::PointCloud2& cloud) {
   // ICP 는 시작할 때 base_frame 바로 밑 바닥이던 점을 원점으로 푼다 (odom z = 0 이 바닥)
   base_from_cloud.translation[2] += start_height_.value();
   const bool lost = !odometry_->add_frame(points, base_from_cloud, stamp, wheel_motion, timed ? &times : nullptr, has_color ? &colors : nullptr);
+  const auto gyro_state = odometry_->gyro();
+  gyro_used_ = gyro_state.used || (gyro_state.still && imu_mounted_);
+  gyro_note_ = !enable_imu_fusion_.value()        ? "enable_imu_fusion 이 꺼져 있다"
+               : gyro_state.used                  ? "회전에 쓴다"
+               : last_imu_ < 0.0                  ? "안 쓴다 — IMU 가 안 온다"
+               : stamp > last_imu_ + kImuPatience ? "안 쓴다 — IMU 가 구름보다 0.3 초 넘게 늦다"
+               : !imu_mounted_                    ? "안 쓴다 — IMU 가 붙은 각도 (tf) 를 모른다"
+               : gyro_state.still                 ? "가만히 든 동안 영점을 배운다"
+               : gyro_state.bias_sigma >= kBiasKnown ? "안 쓴다 — 영점을 아직 모른다 (2 초쯤 가만히 든다)"
+                                                  : "안 쓴다 — 이 장 동안의 IMU 표본이 비었다";
   if (lost) {
     ++failures_;
     logger().warn_throttle(5.0, "ICP 실패 (짝 %d 개): 일정 속도 예측으로 간다 (누적 %llu 번)", odometry_->correspondences(),
@@ -2576,6 +2999,10 @@ void IcpOdometryNode::on_points(const msgs::PointCloud2& cloud) {
   if (frames_ == 1 || frames_ % 100 == 0) {  // 들어오는지 · 얼마나 실패하는지 가끔 알린다
     logger().info("ICP odom: %llu 장 (실패 %llu) · 점 %zu · 자세 %.2f %.2f %.2f m · 짝 %d", static_cast<unsigned long long>(frames_), static_cast<unsigned long long>(failures_),
                   points.size(), pose.translation[0], pose.translation[1], pose.translation[2], odometry_->correspondences());
+    if (const auto gyro = odometry_->gyro(); enable_imu_fusion_.value()) {
+      logger().info("ICP odom: 자이로 %s · bias %.4f %.4f %.4f (σ %.4f) rad/s · 시각 %.1f ms 더 늦다", gyro.used ? "씀" : gyro.still ? "가만히 (bias 를 배운다)" : "안 씀",
+                    gyro.bias[0], gyro.bias[1], gyro.bias[2], gyro.bias_sigma, 1e3 * gyro.late);
+    }
   }
   if (const auto* level = odometry_->leveled()) {  // 새 자세보다 먼저 알린다: 받는 쪽이 기운 지도를 버리고 나서 새 odom 을 본다
     logger().info("ICP odom: 바닥을 봤다 — odom 을 %.1f° 세우고 높이를 맞췄다 (%s 높이 %.2f m)",

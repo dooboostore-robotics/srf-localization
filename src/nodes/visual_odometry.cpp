@@ -23,7 +23,6 @@ constexpr int kFewPoints = 12;             // 이보다 적게 맞으면 그 장
 constexpr double kBlindVision = 0.5, kBlindInertial = 3.0;  // s: 이만큼 이어서 못 믿으면 잃어버렸다 (IMU 가 있으면 그동안 예측으로 잇는다)
 constexpr double kGiveUp = 1.0;            // s: 이만큼 못 찾으면 새로 시작한다
 constexpr double kImageGap = 0.5;          // s: 영상이 이만큼 끊기면 이어 볼 수 없다
-constexpr double kImuGap = 0.05;           // s: 표본 사이가 이보다 벌어지면 끊긴 것
 constexpr double kCornerDistance = 18.0;   // px (640 폭에서)
 constexpr double kOutlier = 3.0;           // px
 constexpr int kMissed = 12;                // 장: 흐려서 놓친 점을 이만큼 더 찾아 본다
@@ -140,33 +139,7 @@ struct VisualOdometry::Impl {
   double pixels(double at_640) const { return at_640 * camera.width / 640.0; }
 
   // ── IMU ──
-  // from – to 를 사전적분에 더한다. 표본이 없거나 벌어졌으면 pre 를 broken 으로 하고 false
-  bool integrate(Preintegration& pre, double from, double to) const {
-    if (!(to > from)) return true;
-    auto next = std::upper_bound(imu.begin(), imu.end(), from, [](double t, const ImuSample& s) { return t < s.time; });
-    if (next == imu.begin() || imu.empty() || imu.back().time < to) {
-      pre.broken = true;
-      return false;
-    }
-    const auto between = [](const ImuSample& a, const ImuSample& b, double time) {
-      const double u = (time - a.time) / (b.time - a.time);
-      return ImuSample{time, a.gyro + u * (b.gyro - a.gyro), a.accel + u * (b.accel - a.accel)};
-    };
-    auto before = next - 1;
-    double at = from;
-    ImuSample now = next == imu.end() ? *before : between(*before, *next, from);
-    while (at < to) {
-      if (next == imu.end() || next->time - before->time > kImuGap) {
-        pre.broken = true;
-        return false;
-      }
-      const ImuSample end = next->time <= to ? *next : between(*before, *next, to);
-      if (end.time - at > 1e-6) pre.add(now.gyro, now.accel, end.gyro, end.accel, end.time - at, window.options.imu);
-      now = end, at = end.time;
-      before = next, ++next;
-    }
-    return true;
-  }
+  bool integrate(Preintegration& pre, double from, double to) const { return visual::integrate(imu, pre, from, to, window.options.imu); }
   BodyState propagate(const WindowFrame& key, const Preintegration& pre) const;
 
   // ── 앞단 ──

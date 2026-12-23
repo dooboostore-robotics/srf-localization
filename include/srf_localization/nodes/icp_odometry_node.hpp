@@ -1,9 +1,12 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -55,6 +58,14 @@ class IcpOdometry {
     // 최근 장 (열쇠 장) 의 결 있는 점을 이번 장 그림에 비춰 밝기 차를 ICP 와 같이 푼다 (Steinbrücker 2011 · ElasticFusion 의 E = E_icp + w·E_rgb):
     // 맨벽 앞에서 모양이 못 잡는 옆 자리 · 벽 법선 둘레 회전을 영상이 잡는다. color_noise 를 켠 6 자유도에서만 (ground_segmentation · continuous_time · 바퀴 모델 없이)
     bool photometric = false;
+    // 자이로 (add_imu) 가 장 사이의 회전을 준다: 첫 추정이자 공분산만큼의 prior 로 ICP 와 같이 푼다. bias · 붙은 각도 · 시각 차도 같이 추정한다.
+    // 이동은 재지 않는다 — 안 보이는 쪽의 이동은 지금처럼 속도를 잇는다. 자이로가 없는 장은 끈 것과 같다. 6 자유도에서만
+    bool imu_fusion = false;
+    double gyro_noise_density = 0.000244;   // rad/s/√Hz
+    double gyro_random_walk = 0.000019393;  // rad/s²/√Hz
+    // 처음에 자이로의 영점 (bias) 을 얼마나 모르나 (σ, rad/s). 기본은 가만히 든 동안 배운다. 영점을 스스로 빼는 기기 (아이폰) 는 0.0001 로 묶는다:
+    // 손 떨림을 영점으로 잘못 배우지 않는다. 대신 진짜 영점이 크면 망친다 (0.01 rad/s 에서 yaw 24 – 30°)
+    double gyro_bias_sigma = 0.02;
   };
   // parent_from_child: 회전 (행 우선 3x3) + 이동
   struct Pose {
@@ -74,6 +85,19 @@ class IcpOdometry {
   // times: 점마다 구름 시각 (stamp = 장 시작) 에서 지난 초 (라이다 드라이버의 "t" · "time"). continuous_time 일 때만 쓴다. pose() 는 장 시작 자세
   bool add_frame(const std::vector<std::array<float, 3>>& points, const Pose& base_from_sensor, double stamp, const Pose* wheel_motion = nullptr,
                  const std::vector<float>* times = nullptr, const std::vector<std::array<std::uint8_t, 3>>* colors = nullptr);
+  // imu_fusion: 자이로가 붙은 각도 (base_from_imu, 이동은 안 쓴다) 와 표본 (rad/s, imu 축). 시각은 구름과 같은 시계로, 늘어나는 차례로
+  void set_imu_mount(const Pose& base_from_imu);
+  void add_imu(double stamp, const std::array<double, 3>& gyro);
+  [[nodiscard]] bool imu_covers(double stamp) const;        // 이 시각의 장을 자이로로 풀 만큼 표본이 왔다
+  struct GyroState {
+    std::array<double, 3> bias{};   // rad/s
+    std::array<double, 9> mount{};  // base_from_imu
+    double late = 0.0;              // s: 표본의 시각이 이만큼 늦다
+    bool used = false;              // 마지막 장의 회전을 자이로가 줬다
+    bool still = false;             // 가만히 들고 있다고 봤다 (bias 를 배운다)
+    double bias_sigma = 0.0;        // rad/s
+  };
+  [[nodiscard]] GyroState gyro() const;
   [[nodiscard]] const Pose& pose() const;                   // odom_from_base
   // level_to_floor: 마지막 장에서 odom 을 세웠으면 그 변환 (새 odom_from_옛 odom), 아니면 nullptr. 세우기 전에 쌓은 지도는 기울어 있다
   [[nodiscard]] const Pose* leveled() const;
@@ -94,6 +118,8 @@ class IcpOdometry {
 // rtabmap_odom icp_odometry / KISS-ICP 흉내: 깊이 카메라 점 구름만으로 odom -> base_frame 을 계속 낸다 (IMU · 바퀴 없음, 손에 든 카메라).
 // footprint_frame 을 주면 (REP 120) odom → footprint 는 x · y · yaw 만 (바닥에 내린 자리), 높이 · roll · pitch 는 footprint → base_frame 으로 낸다.
 // level_to_floor 로 odom 을 세운 장에는 <이름>/leveled (PoseStamped, 새 odom_from_옛 odom) 를 odom 보다 먼저 한 번 낸다 — 그때까지 쌓은 지도는 기울어 있으니 다시 시작한다.
+// enable_imu_fusion: 카메라에 묶은 폰 · IMU 의 자이로 (imu_topic) 가 장 사이의 회전을 준다. 붙은 각도는 tf (base_frame → IMU 의 frame_id) 에서.
+//   처음 2 초쯤 가만히 들고 있어야 자이로의 bias 를 배우고 쓰기 시작한다. IMU 가 안 오거나 tf 가 없으면 끈 것과 같이 돈다.
 // 지도 기반 보정 (map -> odom) 은 그 위에서 srf-cartographer 가 한다. 자세는 3D 그대로 낸다 (cartographer 가 2D 로 눌러 쓴다).
 class IcpOdometryNode final : public srf_engine::Node {
  public:
@@ -102,11 +128,18 @@ class IcpOdometryNode final : public srf_engine::Node {
   ~IcpOdometryNode() override;
 
   [[nodiscard]] const IcpOdometry::Pose& pose() const { return odometry_->pose(); }
+  [[nodiscard]] IcpOdometry::GyroState gyro() const { return odometry_->gyro(); }
+  [[nodiscard]] bool gyro_used() const { return gyro_used_; }  // 마지막 장이 자이로로 돌았다 (가만히 들고 bias 를 배우는 때도). 다른 스레드에서 읽어도 된다
+  [[nodiscard]] const char* gyro_note() const { return gyro_note_; }  // 마지막 장이 자이로를 썼나, 안 썼으면 까닭. 다른 스레드에서 읽어도 된다
   [[nodiscard]] std::uint64_t frames() const { return frames_; }
   [[nodiscard]] std::uint64_t failures() const { return failures_; }  // ICP 가 실패해 예측을 쓴 프레임 수
 
  private:
   void on_points(const srf_engine::msgs::PointCloud2& cloud);
+  void on_imu(const srf_engine::msgs::Imu& imu);
+  void take_imu();  // 쌓인 IMU 를 필터에 넣는다
+  void drain();  // 그 시각까지의 IMU 가 온 구름부터 차례로 푼다
+  void process(const srf_engine::msgs::PointCloud2& cloud);
 
   srf_engine::Parameter<std::string> points_topic_;
   srf_engine::Parameter<std::string> odom_frame_;
@@ -136,6 +169,12 @@ class IcpOdometryNode final : public srf_engine::Node {
   srf_engine::Parameter<std::string> wheel_odom_topic_;
   srf_engine::Parameter<bool> continuous_time_;
   srf_engine::Parameter<std::string> device_;
+  srf_engine::Parameter<bool> enable_imu_fusion_;
+  srf_engine::Parameter<std::string> imu_topic_;
+  srf_engine::Parameter<double> imu_time_offset_;
+  srf_engine::Parameter<double> gyro_noise_density_;
+  srf_engine::Parameter<double> gyro_random_walk_;
+  srf_engine::Parameter<double> gyro_bias_sigma_;
 
   std::unique_ptr<IcpOdometry> odometry_;
   std::uint64_t frames_ = 0;
@@ -147,6 +186,18 @@ class IcpOdometryNode final : public srf_engine::Node {
   srf_tf::TransformBroadcaster broadcaster_;
   srf_engine::Subscription<srf_engine::msgs::PointCloud2> subscription_;
   srf_engine::Subscription<srf_engine::msgs::Odometry> wheel_subscription_;
+  struct ImuBox {
+    std::mutex mutex;
+    std::deque<srf_engine::msgs::Imu> samples;
+  };
+  const std::shared_ptr<ImuBox> imu_box_ = std::make_shared<ImuBox>();
+  srf_engine::Subscription<srf_engine::msgs::Imu> imu_subscription_, imu_wake_;
+  std::deque<srf_engine::msgs::PointCloud2> waiting_;  // enable_imu_fusion: IMU 를 기다리는 구름
+  std::string imu_frame_;
+  double last_imu_ = -1.0;  // 구름의 시계로
+  bool imu_mounted_ = false;
+  std::atomic<bool> gyro_used_{false};
+  std::atomic<const char*> gyro_note_{"아직 구름을 안 풀었다"};
   IcpOdometry::Pose wheel_pose_;  // 가장 최근 바퀴 odom (odom_from_base)
   IcpOdometry::Pose wheel_last_;  // 지난 장에 쓴 바퀴 odom
   bool wheel_received_ = false;

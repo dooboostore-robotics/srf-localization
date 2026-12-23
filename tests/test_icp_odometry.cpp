@@ -1,6 +1,7 @@
 // icp_odometry: 깊이 카메라 (424x240, 화각 87°x58°) 로 본 합성 방을 손에 들고 움직일 때 odom 이 실제 궤적을 따라가는지 본다.
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <iostream>
@@ -8,6 +9,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "srf_engine/cloud_io.hpp"
@@ -860,6 +862,197 @@ SRF_TEST(icp_odometry_gpu_matches_cpu) {
   CHECK(lidar_gpu == lidar_cpu);
 }
 
+// ── 자이로 (enable_imu_fusion) ──
+// 3 초 가만히 (손 떨림 1°) 든 뒤 움직인다. 폰: 비스듬히 묶였고 bias 가 있고, 준 각도가 2° · 시각이 10 ms 틀렸다
+struct Phone {
+  Pose mount = make_pose({}, srf_engine::math::from_rpy(40.0 * kDeg, -20.0 * kDeg, 65.0 * kDeg));
+  V3 bias{0.010, -0.008, 0.006};
+  double late = 0.01;
+  // 이 시각에 잰 회전 속도 (폰 축)
+  template <typename Truth>
+  V3 rate(const Truth& truth, double t) const {
+    const Pose d = compose(inverse(compose(truth(t - 0.002), mount)), compose(truth(t + 0.002), mount));
+    return {(d.rotation[7] - d.rotation[5]) / 0.008 + bias[0], (d.rotation[2] - d.rotation[6]) / 0.008 + bias[1], (d.rotation[3] - d.rotation[1]) / 0.008 + bias[2]};
+  }
+};
+struct GyroRun {
+  double worst = 0.0, yaw = 0.0;  // 처음에서 본 가장 큰 자리 오차 (m) · 끝 방향 오차 (rad)
+  IcpOdometry::GyroState state;
+  Pose last;
+  int used = 0, blind = 0;
+};
+// quiet_from – quiet_to 초의 표본은 안 온다
+template <typename Truth>
+static GyroRun gyro_run(const Scene& scene, const Truth& truth, double seconds, bool fusion, double quiet_from = 1e9, double quiet_to = 1e9, const Phone& phone = {},
+                        double bias_sigma = IcpOdometry::Options{}.gyro_bias_sigma) {
+  std::mt19937 random(8);
+  IcpOdometry::Options options = on_cpu();
+  options.voxel_size = 0.04, options.imu_fusion = fusion, options.gyro_bias_sigma = bias_sigma;
+  IcpOdometry odometry(options);
+  odometry.set_imu_mount(compose(phone.mount, make_pose({}, srf_engine::math::from_rpy(0.0, 2.0 * kDeg, 0.0))));
+  GyroRun out;
+  double next = -0.05;
+  for (int k = 0; k < static_cast<int>(15.0 * seconds); ++k) {
+    const double t = k / 15.0;
+    for (; next < t + 0.05; next += 0.01)
+      if (next < quiet_from || next > quiet_to) odometry.add_imu(next + phone.late, phone.rate(truth, next));
+    odometry.add_frame(depth_cloud(scene, truth(t), random, true), kBaseFromCamera, t);
+    const Pose expected = compose(inverse(truth(0.0)), truth(t));
+    out.worst = std::max(out.worst, distance(expected, odometry.pose()));
+    out.yaw = std::remainder(yaw_of(odometry.pose()) - yaw_of(expected), 2.0 * srf_engine::math::kPi);
+    out.state = odometry.gyro(), out.used += out.state.used, out.blind += odometry.degenerate(), out.last = odometry.pose();
+  }
+  return out;
+}
+const auto standing_then_turning = [](double t) {  // 긴 맨벽 둘 사이에서 제자리 한 바퀴 (0.8 rad/s)
+  return make_pose({0.0, 0.0, 1.3}, srf_engine::math::from_rpy(1.0 * kDeg * std::sin(5.0 * t), 1.0 * kDeg * std::sin(3.7 * t), 0.8 * std::clamp(t - 3.0, 0.0, 7.85)));
+};
+const Scene kHall{{-30.0, -1.2, 0.0}, {30.0, 2.6, 2.5}, {{{4.0, 1.8, 0.0}, {4.6, 2.6, 1.2}}, {{-4.5, -1.2, 0.0}, {-3.9, -0.6, 0.9}}}};
+
+SRF_TEST(icp_odometry_gyro_holds_a_spin_past_bare_walls) {
+  const GyroRun plain = gyro_run(kHall, standing_then_turning, 11.5, false), gyro = gyro_run(kHall, standing_then_turning, 11.5, true);
+  const Phone phone;
+  double bias_error = 0.0;
+  for (int a = 0; a < 3; ++a) bias_error = std::max(bias_error, std::abs(gyro.state.bias[a] - phone.bias[a]));
+  const double mount_error = angle_between(phone.mount, Pose{gyro.state.mount, {}});
+  std::cout << "    icp_odometry gyro spin: worst " << plain.worst << " → " << gyro.worst << " m, yaw " << plain.yaw / kDeg << " → " << gyro.yaw / kDeg << " deg, bias error " << bias_error
+            << " rad/s, mount 2 → " << mount_error / kDeg << " deg, late " << 1e3 * gyro.state.late << " ms (truth 10)\n";
+  CHECK(gyro.used > 100);
+  CHECK(gyro.worst < 0.25);
+  CHECK(gyro.worst < 0.7 * plain.worst);
+  CHECK(std::abs(gyro.yaw) < 2.5 * kDeg);
+  CHECK(bias_error < 0.003);
+  CHECK(mount_error < 1.5 * kDeg);
+  CHECK(std::abs(gyro.state.late - 0.010) < 0.005);
+}
+
+SRF_TEST(icp_odometry_gyro_bias_can_be_held) {  // gyro_bias_sigma: 기본은 배우고, 묶으면 안 배운다
+  srf_engine::Context context;
+  srf_localization::IcpOdometryNode node(context, "icp_odometry");
+  CHECK_EQ(0.02, std::get<double>(node.get_parameter("gyro_bias_sigma")));
+  Phone clean;  // 영점을 스스로 뺀 폰
+  clean.bias = {};
+  const auto norm = [](const V3& v) { return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); };
+  const GyroRun held = gyro_run(kHall, standing_then_turning, 11.5, true, 1e9, 1e9, clean, 0.0001), wrong = gyro_run(kHall, standing_then_turning, 11.5, true, 1e9, 1e9, {}, 0.0001);
+  std::cout << "    icp_odometry gyro bias held: learnt " << norm(held.state.bias) << " rad/s, yaw " << held.yaw / kDeg << " deg; phone with a bias of " << norm(Phone{}.bias) << ": learnt " << norm(wrong.state.bias)
+            << ", yaw " << wrong.yaw / kDeg << " deg\n";
+  CHECK(held.used > 100);
+  CHECK(norm(held.state.bias) < 0.0003);
+  CHECK(std::abs(held.yaw) < 2.5 * kDeg);
+  CHECK(norm(wrong.state.bias) < 0.001);  // 진짜 영점이 있어도 안 배운다 (그래서 그런 기기에는 묶지 않는다)
+}
+
+SRF_TEST(icp_odometry_without_gyro_samples_is_unchanged) {
+  const GyroRun plain = gyro_run(kRoom, standing_then_turning, 6.0, false), silent = gyro_run(kRoom, standing_then_turning, 6.0, true, -1.0);
+  CHECK_EQ(0, silent.used);
+  CHECK(plain.last.rotation == silent.last.rotation);  // 비트까지
+  CHECK(plain.last.translation == silent.last.translation);
+}
+
+SRF_TEST(icp_odometry_gyro_survives_a_gap) {
+  const GyroRun gap = gyro_run(kRoom, standing_then_turning, 11.5, true, 5.0, 7.0);
+  std::cout << "    icp_odometry gyro gap: worst " << gap.worst << " m, yaw " << gap.yaw / kDeg << " deg, used " << gap.used << "\n";
+  CHECK(gap.used > 60);
+  CHECK(gap.worst < 0.1);
+  CHECK(std::abs(gap.yaw) < 2.5 * kDeg);
+}
+
+SRF_TEST(icp_odometry_gyro_says_what_it_cannot_see) {  // 모양 없는 복도: 앞뒤는 모른다고 하고, 잘못 잡은 속도로 끝없이 가지 않는다
+  const Scene corridor{{-1000.0, -1.0, 0.0}, {1000.0, 1.0, 2.5}, {}};
+  const GyroRun run = gyro_run(corridor, [](double t) { return make_pose({0.0, 0.0, 1.2}, srf_engine::math::from_yaw(10.0 * kDeg * std::sin(std::max(0.0, t - 3.0)))); }, 14.0, true);
+  std::cout << "    icp_odometry gyro corridor: worst " << run.worst << " m, yaw " << run.yaw / kDeg << " deg, blind " << run.blind << " / " << run.used << "\n";
+  CHECK(run.blind > run.used / 2);
+  CHECK(run.worst < 1.5);
+}
+
+SRF_TEST(icp_odometry_node_reads_the_gyro) {
+  srf_engine::Context::Options options;
+  options.time_source = std::make_shared<srf_engine::SimulatedTimeSource>();
+  srf_engine::Context context(options);
+  srf_localization::IcpOdometryNode node(context, "icp_odometry", {{"device", std::string("cpu")}, {"enable_imu_fusion", true}, {"imu_time_offset", 0.01}});
+  srf_engine::Node monitor(context, "monitor");
+  srf_tf::StaticTransformBroadcaster mounts(monitor);
+  const Phone phone;
+  srf_engine::msgs::TransformStamped camera, imu;
+  camera.header = {0.0, "base_link"}, camera.child_frame_id = "camera_depth_optical_frame";
+  camera.transform.translation = {0.1, 0.0, 0.0}, camera.transform.rotation = {-0.5, 0.5, -0.5, 0.5};
+  imu.header = {0.0, "base_link"}, imu.child_frame_id = "imu_link";
+  imu.transform.rotation = srf_engine::math::from_rpy(40.0 * kDeg, -20.0 * kDeg, 65.0 * kDeg);
+  mounts.send_transform(camera), mounts.send_transform(imu);
+  int received = 0;
+  double last = -1.0;
+  bool ordered = true;
+  monitor.subscribe<srf_engine::msgs::Odometry>("odom", [&](const srf_engine::msgs::Odometry& m) { ++received, ordered = ordered && m.header.stamp > last, last = m.header.stamp; });
+  std::mt19937 random(9);
+  double next = -0.05;
+  int sent = 0;
+  const auto feed = [&](double until) {
+    for (; next < until; next += 0.01) {
+      srf_engine::msgs::Imu m;
+      m.header = {next + phone.late, "imu_link"};
+      const V3 w = phone.rate(standing_then_turning, next);
+      m.angular_velocity = {w[0], w[1], w[2]};
+      monitor.publish("imu/data", m);
+    }
+  };
+  for (int k = 0; k < 75; ++k, ++sent) {
+    const double t = k / 15.0;
+    feed(t - 0.02);  // 구름이 먼저 온다: 그 시각의 IMU 를 기다린다
+    monitor.publish("camera/depth/color/points", srf_engine::make_cloud(depth_cloud(kRoom, standing_then_turning(t), random, true), {}, "camera_depth_optical_frame", t));
+  }
+  CHECK(received < sent);  // 마지막 구름은 아직 기다린다
+  feed(5.2);
+  CHECK_EQ(sent, received);
+  CHECK(ordered);
+  CHECK(node.gyro().used);
+  // IMU 가 끊겨도 odom 은 나온다
+  for (int k = 0; k < 15; ++k, ++sent) {
+    const double t = 5.5 + k / 15.0;
+    monitor.publish("camera/depth/color/points", srf_engine::make_cloud(depth_cloud(kRoom, standing_then_turning(t), random, true), {}, "camera_depth_optical_frame", t));
+  }
+  CHECK(sent - received <= 0);
+  CHECK(!node.gyro().used);
+}
+
+// 구름이 푸는 것보다 빨리 와 줄이 비지 않아도 IMU 는 제때 닿는다 (전에는 구름의 줄이 빌 때까지 IMU 콜백의 차례가 안 와, 느린 PC 에서 자이로를 끝까지 안 썼다)
+SRF_TEST(icp_odometry_node_hears_the_gyro_while_clouds_pile_up) {
+  srf_engine::Context::Options options;
+  options.time_source = std::make_shared<srf_engine::SimulatedTimeSource>();
+  options.executor_threads = 3;
+  srf_engine::Context context(options);
+  srf_localization::IcpOdometryNode node(context, "icp_odometry", {{"device", std::string("cpu")}, {"enable_imu_fusion", true}, {"imu_time_offset", 0.01}});
+  srf_engine::Node monitor(context, "monitor");
+  srf_tf::StaticTransformBroadcaster mounts(monitor);
+  const Phone phone;
+  srf_engine::msgs::TransformStamped camera, imu;
+  camera.header = {0.0, "base_link"}, camera.child_frame_id = "camera_depth_optical_frame";
+  camera.transform.translation = {0.1, 0.0, 0.0}, camera.transform.rotation = {-0.5, 0.5, -0.5, 0.5};
+  imu.header = {0.0, "base_link"}, imu.child_frame_id = "imu_link";
+  imu.transform.rotation = srf_engine::math::from_rpy(40.0 * kDeg, -20.0 * kDeg, 65.0 * kDeg);
+  mounts.send_transform(camera), mounts.send_transform(imu);
+  std::atomic<int> received{0}, with_gyro{0};
+  monitor.subscribe<srf_engine::msgs::Odometry>("odom", [&](const srf_engine::msgs::Odometry& m) { ++received, with_gyro += m.header.stamp > 3.5 && node.gyro_used(); });
+  std::mt19937 random(9);
+  std::vector<srf_engine::msgs::PointCloud2> clouds;  // 미리 만든다: 만드는 동안 줄이 비면 밀리지 않는다
+  for (int k = 0; k < 90; ++k) clouds.push_back(srf_engine::make_cloud(depth_cloud(kRoom, standing_then_turning(k / 15.0), random, true), {}, "camera_depth_optical_frame", k / 15.0));
+  double next = -0.05;
+  for (int k = 0; k < 90; ++k) {
+    const double t = k / 15.0;
+    for (; next < t + 0.05; next += 0.01) {
+      srf_engine::msgs::Imu m;
+      m.header = {next + phone.late, "imu_link"};
+      const V3 w = phone.rate(standing_then_turning, next);
+      m.angular_velocity = {w[0], w[1], w[2]};
+      monitor.publish("imu/data", m);
+    }
+    monitor.publish("camera/depth/color/points", clouds[k]);
+    for (int i = 0; i < 2000 && received < k - 9; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));  // 노드가 기다려 주는 다섯 장보다 늘 더 밀려 있게
+  }
+  std::cout << "    icp_odometry gyro under load: " << with_gyro << " / " << received << " frames, " << node.gyro_note() << "\n";
+  CHECK(received > 70);  // 마지막 열 장쯤은 아직 줄에 있다
+  CHECK(with_gyro > 25);  // 3.5 초 뒤의 37 장 가운데
+}
+
 SRF_TEST(icp_odometry_node_rejects_incomplete_config) {
   srf_engine::Context::Options options;
   options.time_source = std::make_shared<srf_engine::SimulatedTimeSource>();
@@ -892,7 +1085,7 @@ SRF_TEST(icp_odometry_node_rejects_incomplete_config) {
   }
   CHECK(level_with_ground);
   for (const std::map<std::string, srf_engine::ParamValue>& wrong : std::vector<std::map<std::string, srf_engine::ParamValue>>{
-           {{"level_to_planes", true}}, {{"photometric", true}}, {{"photometric", true}, {"color_noise", 0.03}, {"ground_segmentation", true}}}) {
+           {{"level_to_planes", true}}, {{"photometric", true}}, {{"enable_imu_fusion", true}, {"ground_segmentation", true}}, {{"photometric", true}, {"color_noise", 0.03}, {"ground_segmentation", true}}}) {
     bool rejected = false;
     try {
       srf_localization::IcpOdometryNode node(context, "e" + std::to_string(wrong.size()) + wrong.begin()->first, wrong);

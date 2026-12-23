@@ -2,7 +2,9 @@
 
 // IMU 사전적분 (Forster et al., "On-Manifold Preintegration for Real-Time Visual-Inertial Odometry", T-RO 2017).
 // 두 장 사이의 자이로 · 가속도를 앞 장의 몸 좌표에서 한 번만 쌓아 두고, bias 가 조금 바뀌면 1 차로 고친다.
+#include <algorithm>
 #include <array>
+#include <deque>
 #include <vector>
 
 #include "visual_math.hpp"
@@ -116,5 +118,35 @@ class Preintegration {
 
   std::vector<Step> steps_;
 };
+
+inline constexpr double kImuGap = 0.05;  // s: 표본 사이가 이보다 벌어지면 끊긴 것
+
+// 시각이 늘어나는 표본들의 from – to 를 사전적분에 더한다. 표본이 없거나 벌어졌으면 pre 를 broken 으로 하고 false
+inline bool integrate(const std::deque<ImuSample>& imu, Preintegration& pre, double from, double to, const ImuNoise& noise) {
+  if (!(to > from)) return true;
+  auto next = std::upper_bound(imu.begin(), imu.end(), from, [](double t, const ImuSample& s) { return t < s.time; });
+  if (next == imu.begin() || imu.empty() || imu.back().time < to) {
+    pre.broken = true;
+    return false;
+  }
+  const auto between = [](const ImuSample& a, const ImuSample& b, double time) {
+    const double u = (time - a.time) / (b.time - a.time);
+    return ImuSample{time, a.gyro + u * (b.gyro - a.gyro), a.accel + u * (b.accel - a.accel)};
+  };
+  auto before = next - 1;
+  double at = from;
+  ImuSample now = next == imu.end() ? *before : between(*before, *next, from);
+  while (at < to) {
+    if (next == imu.end() || next->time - before->time > kImuGap) {
+      pre.broken = true;
+      return false;
+    }
+    const ImuSample end = next->time <= to ? *next : between(*before, *next, to);
+    if (end.time - at > 1e-6) pre.add(now.gyro, now.accel, end.gyro, end.accel, end.time - at, noise);
+    now = end, at = end.time;
+    before = next, ++next;
+  }
+  return true;
+}
 
 }  // namespace srf_localization::visual

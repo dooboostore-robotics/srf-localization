@@ -20,6 +20,7 @@ class DiffDriveOdometryNode final : public srf_engine::Node {
  public:
   explicit DiffDriveOdometryNode(srf_engine::Context& context, std::string name = "diff_drive_odometry",
                              std::map<std::string, srf_engine::ParamValue> parameters = {});
+  ~DiffDriveOdometryNode() override { shutdown(); }  // 타이머·구독 콜백이 멤버를 만지기 전에 멈춘다
 
   [[nodiscard]] double x() const { return x_; }
   [[nodiscard]] double y() const { return y_; }
