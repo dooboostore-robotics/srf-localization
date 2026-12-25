@@ -45,10 +45,10 @@ function drawOdometry() {
 
 // 로봇이 지나온 길 (map 의 base_footprint, 3 cm 마다) — RViz 처럼 선 + 0.3 m 마다 방향 화살표. 1 m 넘게 튀면 (위치를 다시 잡았다 · 지도를 바꿨다) 새로 시작
 
-const trails = new Map();  // 그리는 로봇 (host.drawingRobot) → 지나온 길 — 로봇 여럿이면 따로 쌓는다
+const trails = new Map();  // 그리는 로봇 (host.drawingApp) → 지나온 길 — 로봇 여럿이면 따로 쌓는다
 
 function drawTrail() {
-  const key = host.drawingRobot?.()?.origin ?? '';
+  const key = host.drawingApp?.()?.origin ?? '';
   if (!trails.has(key)) trails.set(key, []);
   const trail = trails.get(key);
   const pose = lookup('map', 'base_footprint');
