@@ -1815,6 +1815,57 @@ struct IcpOdometry::Impl {
     return std::isfinite(light) && std::isfinite(gx) && std::isfinite(gy);
   }
 
+  // reject_free_space_points: 최근 장들이 그 너머를 본 자리에 나타난 점은 그동안 들어온 것 (걸어오는 사람) 이다. 맞추기에도 지도에도 안 쓴다
+  struct SeenDepth {
+    Pose pose;
+    M3 view{};  // 광학 축 (x 오른쪽 · y 아래 · z 앞)
+    V3 eye{};
+    std::vector<float> depth;  // 칸마다 가장 가까운 깊이, 0 = 못 봄
+  };
+  static constexpr int kSeenWidth = 120, kSeenHeight = 80;
+  static constexpr std::size_t kSeenFrames = 5;
+  std::deque<SeenDepth> seen_depths;
+  [[nodiscard]] double seen_focal() const { return 0.8 / std::max(0.005, options.depth_filter_angle); }  // 시선 평균의 칸보다 조금 성기게: 구멍이 없게
+
+  void remember_depth(const std::vector<V3>& points, const M3& view) {
+    SeenDepth k{pose, view, origin, std::vector<float>(static_cast<std::size_t>(kSeenWidth * kSeenHeight), 0.0F)};
+    const double focal = seen_focal();
+    for (const V3& p : points) {
+      const V3 y = mul(view, V3{p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]});
+      if (!(y[2] > 0.05)) continue;
+      const int u = static_cast<int>(focal * y[0] / y[2] + kSeenWidth / 2), v = static_cast<int>(focal * y[1] / y[2] + kSeenHeight / 2);
+      if (u < 0 || v < 0 || u >= kSeenWidth || v >= kSeenHeight) continue;
+      float& d = k.depth[static_cast<std::size_t>(v * kSeenWidth + u)];
+      if (d == 0.0F || y[2] < d) d = static_cast<float>(y[2]);
+    }
+    seen_depths.push_back(std::move(k));
+    if (seen_depths.size() > kSeenFrames) seen_depths.pop_front();
+  }
+
+  [[nodiscard]] bool was_free(const V3& p, const Pose& at) const {
+    const V3 r = mul(at.rotation, p);
+    const double focal = seen_focal();
+    for (const SeenDepth& k : seen_depths) {
+      const V3 b = mul(transpose(k.pose.rotation), V3{r[0] + at.translation[0] - k.pose.translation[0], r[1] + at.translation[1] - k.pose.translation[1], r[2] + at.translation[2] - k.pose.translation[2]});
+      const V3 y = mul(k.view, V3{b[0] - k.eye[0], b[1] - k.eye[1], b[2] - k.eye[2]});
+      if (!(y[2] > 0.05)) continue;
+      const double x0 = focal * y[0] / y[2] + kSeenWidth / 2, y0 = focal * y[1] / y[2] + kSeenHeight / 2;
+      if (!(x0 >= 1.0 && y0 >= 1.0 && x0 < kSeenWidth - 1 && y0 < kSeenHeight - 1)) continue;
+      const int u = static_cast<int>(x0), v = static_cast<int>(y0);
+      double nearest = std::numeric_limits<double>::infinity();
+      bool blind = false;  // 못 본 칸이 섞이면 모른다
+      for (int j = -1; j <= 1; ++j)
+        for (int i = -1; i <= 1; ++i) {
+          const float d = k.depth[static_cast<std::size_t>((v + j) * kSeenWidth + u + i)];
+          if (d == 0.0F) blind = true;
+          nearest = std::min(nearest, static_cast<double>(d));
+        }
+      // 두 깊이의 잡음 3σ + 칸 둘보다 더 앞이면 그때는 빈 자리였다
+      if (!blind && y[2] < nearest - 3.0 * options.depth_noise * (nearest * nearest + y[2] * y[2]) - 2.0 * options.voxel_size) return true;
+    }
+    return false;
+  }
+
   // photometric_depth_check: 그림 축의 점 y 를 앞의 것이 가렸다 (둘레 네 칸에 보이는 것이 모두 다른 거리이고, 가장 가까운 것이 앞이다).
   // 더 먼 것이 보일 때는 남긴다: 자세가 아직 덜 맞아 앞 물체의 가장자리 점이 뒤에 비친 것이라, 버리면 자세를 당길 짝이 사라진다
   [[nodiscard]] bool hidden(const V3& y) const {
@@ -2661,28 +2712,10 @@ bool IcpOdometry::add_frame(const std::vector<std::array<float, 3>>& points, con
   s.frame_range = frame_range;
   bool ok = true;
   if (s.started) {
-    Impl::Shades shades;
-    std::vector<V3> source = downsample(frame, 1.5 * s.options.voxel_size, &frame_shade, colored ? &shades.source : nullptr);
-    s.source_normals.clear();
-    if (s.options.max_normal_angle > 0.0 || s.options.reject_depth_edges) {
-      Surroundings seen = surroundings(frame, source, s.origin, s.options.voxel_size, s.pool);
-      if (s.options.reject_depth_edges) {
-        std::size_t kept = 0;
-        for (std::size_t i = 0; i < source.size(); ++i) {
-          if (seen.edge[i] != 0) continue;
-          source[kept] = source[i], seen.normals[kept] = seen.normals[i];
-          if (colored) shades.source[kept] = shades.source[i];
-          ++kept;
-        }
-        source.resize(kept), seen.normals.resize(kept);
-        if (colored) shades.source.resize(kept);
-      }
-      if (s.options.max_normal_angle > 0.0) s.source_normals = std::move(seen.normals);
-    }
-    const std::vector<V3> coarse_source = downsample(frame, kCoarseScale * s.options.voxel_size, &frame_shade, colored ? &shades.coarse : nullptr);
     if (dt > 1.0) {  // 오래 끊겼다: 옛 속도로 멀리 내다보지 않고, 옛 그림에 맞추지 않는다
       s.velocity = {};
       for (auto& key : s.keys) key.clear();
+      s.seen_depths.clear();
     }
     // Kinematic-ICP: 첫 추정 = 지난 자세 · 바퀴 상대 이동
     Pose prediction = s.options.motion_model == MotionModel::wheel ? compose(s.pose, *wheel_motion) : s.predict(dt);
@@ -2703,6 +2736,44 @@ bool IcpOdometry::add_frame(const std::vector<std::array<float, 3>>& points, con
         s.motion_prior = {s.gyro.information(), s.motion.information()};
       }
     }
+    if (s.options.reject_free_space_points) {
+      std::vector<char> gone(frame.size(), 0);
+      const unsigned chunks = s.pool.size();
+      s.pool.run([&](unsigned c) {
+        const auto [first, last] = chunk(frame.size(), c, chunks);
+        for (std::size_t i = first; i < last; ++i) gone[i] = s.was_free(frame[i], prediction) ? 1 : 0;
+      });
+      if (2 * static_cast<std::size_t>(std::count(gone.begin(), gone.end(), 1)) < frame.size()) {  // 절반이 넘으면 들어온 것이 아니라 예측이 틀린 것이다
+        std::size_t kept = 0;
+        for (std::size_t i = 0; i < frame.size(); ++i) {
+          if (gone[i] != 0) continue;
+          frame[kept] = frame[i];
+          if (colored) frame_shade[kept] = frame_shade[i];
+          ++kept;
+        }
+        frame.resize(kept);
+        if (colored) frame_shade.resize(kept);
+      }
+    }
+    Impl::Shades shades;
+    std::vector<V3> source = downsample(frame, 1.5 * s.options.voxel_size, &frame_shade, colored ? &shades.source : nullptr);
+    s.source_normals.clear();
+    if (s.options.max_normal_angle > 0.0 || s.options.reject_depth_edges) {
+      Surroundings seen = surroundings(frame, source, s.origin, s.options.voxel_size, s.pool);
+      if (s.options.reject_depth_edges) {
+        std::size_t kept = 0;
+        for (std::size_t i = 0; i < source.size(); ++i) {
+          if (seen.edge[i] != 0) continue;
+          source[kept] = source[i], seen.normals[kept] = seen.normals[i];
+          if (colored) shades.source[kept] = shades.source[i];
+          ++kept;
+        }
+        source.resize(kept), seen.normals.resize(kept);
+        if (colored) shades.source.resize(kept);
+      }
+      if (s.options.max_normal_angle > 0.0) s.source_normals = std::move(seen.normals);
+    }
+    const std::vector<V3> coarse_source = downsample(frame, kCoarseScale * s.options.voxel_size, &frame_shade, colored ? &shades.coarse : nullptr);
     const std::vector<V3> ground_source = downsample(ground_frame, 1.5 * s.options.voxel_size, &ground_frame_shade, colored ? &shades.ground : nullptr);
     const std::vector<V3> coarse_ground = downsample(ground_frame, kCoarseScale * s.options.voxel_size, &ground_frame_shade, colored ? &shades.coarse_ground : nullptr);
     // 연속 시간이면 바닥 (1 단계) 은 CT 뒤 왜곡 푼 점으로 (아래)
@@ -2842,6 +2913,16 @@ bool IcpOdometry::add_frame(const std::vector<std::array<float, 3>>& points, con
   // 실패해도 넣는다: 안 넣으면 새 곳에서 영영 못 잡는다 (KISS-ICP 와 같다)
   frame.insert(frame.end(), ground_frame.begin(), ground_frame.end());
   frame_shade.insert(frame_shade.end(), ground_frame_shade.begin(), ground_frame_shade.end());
+  if (s.options.reject_free_space_points) {
+    bool fresh = s.seen_depths.empty();
+    if (!fresh) {
+      const Pose since = compose(inverse(s.seen_depths.back().pose), s.pose);
+      const V3 w = log_so3(since.rotation), r = mul(since.rotation, s.origin);
+      const V3 moved{since.translation[0] + r[0] - s.origin[0], since.translation[1] + r[1] - s.origin[1], since.translation[2] + r[2] - s.origin[2]};
+      fresh = dot(moved, moved) > kKeyMove * kKeyMove || dot(w, w) > kKeyTurn * kKeyTurn;
+    }
+    if (fresh) s.remember_depth(clipped, transpose(base_from_sensor.rotation));
+  }
   const std::vector<float>* map_shade = colored ? &frame_shade : nullptr;
 #ifdef SRF_ENGINE_HAS_OPENCL
   if (s.gpu) {  // 바뀐 칸만 GPU 로
@@ -2932,6 +3013,7 @@ IcpOdometryNode::IcpOdometryNode(Context& context, std::string name, std::map<st
       max_normal_angle_(declare_parameter<double>("max_normal_angle", 0.0, read_only(), [](double value) { return value >= 0.0 && value < 1.57; })),
       reject_depth_edges_(declare_parameter<bool>("reject_depth_edges", false, read_only())),
       photometric_depth_check_(declare_parameter<bool>("photometric_depth_check", false, read_only())),
+      reject_free_space_points_(declare_parameter<bool>("reject_free_space_points", false, read_only())),
       color_noise_(declare_parameter<double>("color_noise", 0.0, read_only(), [](double value) { return value >= 0.0 && value < 1.0; })),
       motion_model_(declare_parameter<std::string>("motion_model", "constant_velocity", read_only(),
                                                    [](const std::string& value) { return value == "constant_velocity" || value == "wheel"; })),
@@ -2965,6 +3047,7 @@ IcpOdometryNode::IcpOdometryNode(Context& context, std::string name, std::map<st
   if ((max_normal_angle_.value() > 0.0 || reject_depth_edges_.value()) && (continuous_time_.value() || wheel)) {
     throw std::invalid_argument("IcpOdometry: max_normal_angle · reject_depth_edges 는 continuous_time · wheel 없이 켠다");
   }
+  if (reject_free_space_points_.value() && continuous_time_.value()) throw std::invalid_argument("IcpOdometry: reject_free_space_points 는 continuous_time 없이 켠다");
   if (enable_imu_fusion_.value() && (ground_segmentation_.value() || solution_remapping_.value() || continuous_time_.value() || wheel)) {
     throw std::invalid_argument("IcpOdometry: enable_imu_fusion 은 ground_segmentation · solution_remapping · continuous_time · wheel 없이 켠다 (6 자유도에서만)");
   }
@@ -2981,7 +3064,8 @@ IcpOdometryNode::IcpOdometryNode(Context& context, std::string name, std::map<st
                                                                  solution_remapping_.value(), color_noise_.value(), level_to_floor_.value(),
                                                                  level_to_planes_.value(), photometric_.value(), enable_imu_fusion_.value(),
                                                                  gyro_noise_density_.value(), gyro_random_walk_.value(), gyro_bias_sigma_.value(),
-                                                                 max_normal_angle_.value(), reject_depth_edges_.value(), photometric_depth_check_.value()});
+                                                                 max_normal_angle_.value(), reject_depth_edges_.value(), photometric_depth_check_.value(),
+                                                                 reject_free_space_points_.value()});
   logger().info("ICP odom: 짝 찾기 장치 %s", odometry_->device().c_str());
   if (wheel) {
     wheel_subscription_ = subscribe<msgs::Odometry>(wheel_odom_topic_.value(), [this](const msgs::Odometry& odometry) {

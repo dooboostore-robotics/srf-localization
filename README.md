@@ -2,6 +2,57 @@ English · [한국어](README_KO.md)
 
 # srf-localization — where the robot is: wheel, point-cloud and visual odometry, and EKF
 
+**Know how far you have come.** Odometry for robots in C++: from wheels, from a depth camera, or from one ordinary camera, with an EKF that adds the gyro. [See it on the site](https://dooboostore-robotics.github.io/package/srf-localization).
+
+```mermaid
+flowchart LR
+    J["joint_states"] --> W["diff_drive_odometry"]
+    P["depth points"] --> I["icp_odometry"]
+    C["image,<br/>camera_info"] --> V["visual_odometry"]
+    W -- "odom" --> E["ekf"]
+    M["imu"] --> E
+    E --> F["odometry/filtered,<br/>odom → base"]
+    I --> O["odom,<br/>odom → base"]
+    V --> O
+```
+
+| With wheels | Without wheels | Errors in the open |
+|---|---|---|
+| Wheel angles become a position. The EKF adds the gyro of the IMU, so the heading drifts less when a wheel slips. | A hand-held depth camera is enough: `icp_odometry` matches each point cloud to the last few seconds. One camera, with or without an IMU, works too. | What was measured, what failed and what has not been tried on a robot computer yet is in [Measured](#measured). |
+
+## Try it: where did the wheels take me?
+
+Two wheels turn for two seconds, the right one a little faster. The robot ends up ahead and to the left:
+
+```text
+x 0.40 m, y 0.14 m, turned 39 deg
+```
+
+```cpp
+#include <cstdio>
+#include <thread>
+#include "srf_localization/nodes/diff_drive_odometry_node.hpp"
+
+int main() {
+  srf_engine::Context context;
+  // wheels: radius 0.033 m, 0.288 m apart
+  srf_localization::DiffDriveOdometryNode odometry(context);
+  srf_engine::Node encoders(context, "encoders");
+  for (int i = 0; i <= 100; ++i) {  // two seconds, the right wheel a little faster
+    const double t = 0.02 * i;
+    encoders.publish("joint_states", srf_engine::msgs::JointState{
+        {t}, {"wheel_left_joint", "wheel_right_joint"}, {5.0 * t, 8.0 * t}});
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  std::printf("x %.2f m, y %.2f m, turned %.0f deg\n",
+              odometry.x(), odometry.y(), odometry.yaw() * 57.2958);
+}
+```
+
+The encoder values are made up here; on a robot the driver publishes `joint_states`. Build it as in [Build](#build).
+
+## What is inside
+
 > **Summary**: **diff_drive_odometry** integrates the wheel angles from `joint_states` into the robot pose in the `odom` frame and publishes `odom` (and the `odom → base_footprint` TF); **icp_odometry** does the same from depth point clouds alone (handheld camera, no wheels, no IMU — like rtabmap_odom `icp_odometry` / KISS-ICP); **visual_odometry** does it from one camera's images, with or without an IMU (like isaac_ros_visual_slam / VINS-Mono); **ekf** fuses wheel odometry and the IMU with an extended Kalman filter and publishes `odometry/filtered` (and the TF). Same roles as ROS 2's diff_drive odometry and robot_localization's ekf_node. Map-based correction (`map → odom`) is [srf-cartographer](https://github.com/dooboostore-robotics/srf-cartographer).
 
 Part of the [srf family](https://github.com/dooboostore-robotics/srf#the-srf-family): one static library, `srf_localization` (CMake target `srf_localization::srf_localization`), built on [srf-engine](https://github.com/dooboostore-robotics/srf-engine) and [srf-tf](https://github.com/dooboostore-robotics/srf-tf). Moved out of srf-engine (was `srf_engine::nodes::DiffDriveOdometry` / `Ekf`). Node names, parameters, topics and TF are unchanged.
@@ -13,9 +64,16 @@ Part of the [srf family](https://github.com/dooboostore-robotics/srf#the-srf-fam
 | `srf_localization/nodes/icp_odometry_node.hpp` | `IcpOdometryNode` (node), `IcpOdometry` (the algorithm, no node) — [below](#icp_odometry--odometry-from-point-clouds-alone) |
 | `srf_localization/nodes/visual_odometry_node.hpp` | `VisualOdometryNode` (node), `VisualOdometry` (the algorithm, no node) — [below](#visual_odometry--odometry-from-one-camera-with-or-without-an-imu) |
 
+## Flow
+
+Pick one source of `odom` for a robot. `icp_odometry` and `visual_odometry` can take the `imu` too; without `ekf`, `diff_drive_odometry` publishes the TF itself. How the nodes work inside: [docs/architecture.md](docs/architecture.md). Speed and accuracy: [Measured](#measured).
+
 **3D (robots with altitude, e.g. drones)**: `ekf` with `two_d_mode: false` (opt-in, default `true` = ground robot, unchanged) also estimates `z`, `vy`, `vz` from odom (config indices 2, 7, 8) and publishes them in `odometry/filtered` and the TF. Wheel odometry stays 2D (wheels give no height). Map-based `map → odom` is srf-cartographer; `icp_odometry` here only gives the continuous `odom → base` it corrects.
 
 ```cpp
+#include "srf_localization/nodes/diff_drive_odometry_node.hpp"
+#include "srf_localization/nodes/ekf_node.hpp"
+
 auto odometry = std::make_unique<srf_localization::DiffDriveOdometryNode>(context, "diff_drive_odometry",
     std::map<std::string, srf_engine::ParamValue>{{"wheel_radius", 0.033}, {"wheel_separation", 0.16}, {"publish_tf", false}});
 auto ekf = std::make_unique<srf_localization::EkfNode>(context);  // odom + imu → odometry/filtered, odom → base_footprint
@@ -42,9 +100,9 @@ For a robot (or a hand-held camera) with no wheel encoders and no IMU: registers
 - **3D**: tracks and publishes the full 6-DoF pose (hand-held motion); cartographer projects it to 2D itself.
 - **Threads**: correspondence + accumulation runs on a pool of persistent workers over index ranges (`accumulate()`).
 - **GPU** (`device`, default `auto`): the nearest-neighbour search (the 3×3×3 / 5×5×5 voxel scan, 65–85 % of the registration time in a lidar / RealSense profile) runs as an OpenCL kernel, one work-item per point, on the first device of cuda → gpu → mps (srf-engine `select_opencl_device` order); the search runs in float, and a point whose float distances cannot decide it like the CPU would (a second candidate within the float error bound, a distance at the gate, or the point at a voxel boundary — ~1–2 % of points) is returned as undecided and searched again on the CPU in double; so the matches are always the CPU's. Residuals, weights and the JᵀWJ sums stay on the CPU with the same double code, so the pose is bit-identical to `device: cpu`. (An earlier version used the float match as is; a rare different match on a fragile frame split the lidar odometry off — office lidar CT drift 0.6 % → 2.6 %.) Both maps live on the GPU (open-addressing hash + a fixed slot of 20 points per voxel); after each frame only the voxels `update_map` touched or dropped are scattered over. Unit test and 300-frame replays (RealSense + ground segmentation, lidar CT voxel 0.05 / 0.1): pose difference CPU vs GPU exactly 0 on every frame. Incremental upload vs a full re-upload every frame: identical poses over 400 frames with a 4–5 m map radius (voxels dropped and re-added). The chosen device and why is logged at start (`ICP odom: 짝 찾기 장치 cuda (…)`). Built only when srf-engine found OpenCL (`SRF_ENGINE_HAS_OPENCL`); otherwise, or with no GPU / a kernel that fails to build, it runs on the CPU.
-- **Accuracy** (rgbd-slam sim, handheld RealSense, seed 42, offline replay of recorded clouds, odom vs truth): 120 m / 300 s — 0.4–1.3 % end error, ≤ 1.8 m worst at ~9 Hz and ~4.5 Hz; tilt wanders up to 14° and z up to ~0.7 m by default; with `ground_segmentation` tilt stays ≤ 3.4° and z ≤ 0.4 m at a similar end error. At ~3 Hz turns still break it. Hand-held 3D lidar (Mid-360-like, 50–65 m): 0.2–0.4 % end error; `continuous_time` removes the one large failure (voxel 0.2 at 1.2 m/s: 13 % → 0.6 %) and the worst error at voxel 0.1 (0.75 → 0.31 m), but tilts more (up to 10°) and is no better when the rigid fit is already fine. Adding `ground_segmentation` to CT: sim lidar2 z error max 1.57 → 0.08 m and tilt max 9.9 → 3.7° at the same end error, lidar1 unchanged; on the bench recordings (office / coworking hand-held lidar, with cartographer) odom z max 0.21 → 0.07 m (office) but office odom drift 0.56 → 6.1 % (coworking 0.05 % both) — not better overall.
-- **Cost** (24-core desktop, Release, CPU): ~11 ms per 424x240 cloud (~92k points) on average, ~15 ms worst, in the unit test. Three real D435 recordings paced at 30 fps (4 cm voxels, 6-DoF, color, 12 workers, load 5–9): median 10–15 ms, 95 % 19–22 ms. Neighbour voxels are visited nearest first and one that can't hold a closer point is not opened (same matches as scanning all 27 / 125).
-  CPU vs GPU (RTX 5060 Laptop, offline replay of 300 sim frames, ms per frame, pose identical on both; idle = load average 1.5–4, "4 cores" = `taskset` to 4 cores with the default 24 workers, load 3–11):
+- **Accuracy** (measured on or before 2026-12-23, rgbd-slam sim, handheld RealSense, seed 42, offline replay of recorded clouds, odom vs truth): 120 m / 300 s — 0.4–1.3 % end error, ≤ 1.8 m worst at ~9 Hz and ~4.5 Hz; tilt wanders up to 14° and z up to ~0.7 m by default; with `ground_segmentation` tilt stays ≤ 3.4° and z ≤ 0.4 m at a similar end error. At ~3 Hz turns still break it. Hand-held 3D lidar (Mid-360-like, 50–65 m): 0.2–0.4 % end error; `continuous_time` removes the one large failure (voxel 0.2 at 1.2 m/s: 13 % → 0.6 %) and the worst error at voxel 0.1 (0.75 → 0.31 m), but tilts more (up to 10°) and is no better when the rigid fit is already fine. Adding `ground_segmentation` to CT: sim lidar2 z error max 1.57 → 0.08 m and tilt max 9.9 → 3.7° at the same end error, lidar1 unchanged; on the bench recordings (office / coworking hand-held lidar, with cartographer) odom z max 0.21 → 0.07 m (office) but office odom drift 0.56 → 6.1 % (coworking 0.05 % both) — not better overall.
+- **Cost** (24-core laptop, Release, CPU): 14 – 18 ms per 424x240 cloud (~92k points) on average, 18 – 37 ms worst, in the unit test while other work ran (load average 14 – 16, 2026-12-24; 30 – 37 ms when the load rose to 25). Three real D435 recordings (2026-12-23) paced at 30 fps (4 cm voxels, 6-DoF, color, 12 workers, load 5–9): median 10–15 ms, 95 % 19–22 ms. Neighbour voxels are visited nearest first and one that can't hold a closer point is not opened (same matches as scanning all 27 / 125).
+  CPU vs GPU (2026-12-23 or before, RTX 5060 Laptop, offline replay of 300 sim frames, ms per frame, pose identical on both; idle = load average 1.5–4, "4 cores" = `taskset` to 4 cores with the default 24 workers, load 3–11):
 
   | Cloud | CPU idle | GPU idle | CPU 4 cores | GPU 4 cores |
   |---|---|---|---|---|
@@ -60,8 +118,10 @@ For a robot (or a hand-held camera) with no wheel encoders and no IMU: registers
 | In | `points_topic` (default `camera/depth/color/points`) | `sensor_msgs/PointCloud2` | Depth cloud in the camera frame (x · y · z FLOAT32), `QOS_SENSOR_DATA` |
 | In | `tf_static` / `tf` | `tf2_msgs/TFMessage` | `base_frame → cloud frame` (robot_state_publisher). Frames without it are dropped with a warning |
 | In | `wheel_odom_topic` (only `motion_model: wheel`) | `nav_msgs/Odometry` | Wheel odometry; its relative motion between clouds is the first guess. Clouds before the first message are dropped |
-| Out | `odom` | `nav_msgs/Odometry` | `frame_id` = `odom_frame`, `child_frame_id` = `base_frame`; twist in `base_frame` |
-| Out | `tf` | `tf2_msgs/TFMessage` | `odom_frame → base_frame` (when `publish_tf`) |
+| In | `imu_topic` (only `enable_imu_fusion`) | `sensor_msgs/Imu` | Gyro; clouds wait for it, at most 5 clouds or 0.3 s |
+| Out | `odom` | `nav_msgs/Odometry` | `frame_id` = `odom_frame`, `child_frame_id` = `base_frame` (`footprint_frame` when it is set); twist in the child frame |
+| Out | `tf` | `tf2_msgs/TFMessage` | `odom_frame → base_frame` (when `publish_tf`); with `footprint_frame`: `odom_frame → footprint_frame → base_frame` |
+| Out | `<name>/leveled` (only `level_to_floor`) | `geometry_msgs/PoseStamped` | Once, when odom is leveled: the new odom seen from the old one |
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
@@ -90,6 +150,7 @@ For a robot (or a hand-held camera) with no wheel encoders and no IMU: registers
 | `max_normal_angle` | double | `0.0` | Drop a match whose surface in the frame and in the map differ by more than this (rad), `0` = off. Fine stage only; not with `continuous_time` or the wheel model (read-only) |
 | `reject_depth_edges` | bool | `false` | Do not match points on an edge where the depth jumps to another surface (they still go into the map); not with `continuous_time` or the wheel model (read-only) |
 | `photometric_depth_check` | bool | `false` | Leave a key point out of the brightness match when something nearer is now seen at its pixel (it is hidden); needs `photometric` (read-only) |
+| `reject_free_space_points` | bool | `false` | Drop points that appear where recent frames saw past them (a person walking in), from both matching and the map. Cannot drop what appears in front of something unseen (beyond 8 m, depth holes) or what was there from the start; it may fail where only a far wall holds the forward direction. Standing in a synthetic corridor, drag off → on: 1.62 → 0.10 m (end wall 4.5 m, person up to 1.7 m), but 2.01 → 1.97 m (end wall 6 m, person up to 1.3 m); from an end wall at 5 m the pose is dragged once the person is about 2.2 m away. The lowest 30 cm of the person stay (the floor right behind them is within the depth tolerance), and a far wall is too weak to outvote them. For depth cameras; not with `continuous_time` (read-only) |
 | `enable_imu_fusion` | bool | `false` | Take the rotation between frames from a gyro (`imu_topic`); needs the `base_frame` → IMU TF. 6-DoF only (read-only) |
 | `imu_topic` | string | `"imu/data"` | `sensor_msgs/Imu`; only `angular_velocity` is used (read-only) |
 | `imu_time_offset` | double | `0.0` | s the IMU's stamps are late against the cloud's (read-only) |
@@ -102,6 +163,8 @@ For a robot (or a hand-held camera) with no wheel encoders and no IMU: registers
 | `device` | string | `"auto"` | Nearest-neighbour search on: `auto` · `cuda` · `gpu` · `mps` (OpenCL GPU, tried in the order cuda → gpu → mps from the one named) or `cpu`. Falls back to the CPU when there is none (read-only) |
 
 ```cpp
+#include "srf_localization/nodes/icp_odometry_node.hpp"
+
 auto icp = std::make_unique<srf_localization::IcpOdometryNode>(context);  // camera/depth/color/points → odom, odom → base_link
 ```
 
@@ -132,7 +195,7 @@ No depth, no wheels: one camera's images and its `camera_info`, and optionally a
 | In | `tf_static` | `tf2_msgs/TFMessage` | `base_frame` → camera and IMU frames (the `frame_id` of their messages) |
 | Out | `odom` · `tf` | `nav_msgs/Odometry` | `odom_frame → base_frame`, 6-DoF. Switches: `enable_odom` · `publish_tf` |
 | Out | `points` (`points_topic`) | `sensor_msgs/PointCloud2` | the feature map in `odom_frame`, latched. Switch: `enable_points` |
-| Out | `diagnostics` | `diagnostic_msgs/DiagnosticArray` | `visual odometry`: WARN while the scale is unknown, ERROR while lost; `scale`, `tracked`, `lost`, `relocalized`, `restarts`, `scale_breaks`, `frame_ms` |
+| Out | `diagnostics` | `diagnostic_msgs/DiagnosticArray` | `visual odometry`: WARN while the scale is unknown, ERROR while lost; `mode`, `scale`, `scale_sigma`, `tracked`, `keyframes`, `lost`, `relocalized`, `restarts`, `scale_breaks`, `frame_ms`, `last_frame_ms` |
 
 With `odom`, `tf` and `points` all switched off the images are not even decoded.
 
@@ -143,11 +206,13 @@ With `odom`, `tf` and `points` all switched off the images are not even decoded.
 | `imu_time_offset` | `0.0` | s the IMU's stamps are late against the camera's (read-only) |
 | `imu_gravity_removed` | `false` | `true` when the phone app sends acceleration without gravity (iOS user acceleration): it is put back with the orientation of the same message (read-only) |
 | `gyro_noise_density` · `gyro_random_walk` · `accel_noise_density` · `accel_random_walk` | `0.000244` · `0.000019393` · `0.001862` · `0.003` | as in isaac_ros_visual_slam (read-only) |
-| `odom_frame` · `base_frame` | `"odom"` · `"base_link"` | |
+| `odom_frame` · `base_frame` | `"odom"` · `"base_link"` | `base_frame` is read-only |
 | `publish_tf` · `points_period` · `diagnostics_period` | `true` · `1.0` · `1.0` | |
-| `max_features` · `window` · `keyframe_parallax` | `200` · `10` · `20.0` | points, keyframes, px at 640 wide (read-only) |
+| `max_features` · `window` · `keyframe_parallax` | `200` · `10` · `20.0` | points (50 – 2000), keyframes (4 – 40), px at 640 wide (read-only) |
 
 ```cpp
+#include "srf_localization/nodes/visual_odometry_node.hpp"
+
 auto vo = std::make_unique<srf_localization::VisualOdometryNode>(context, "visual_odometry", std::map<std::string, srf_engine::ParamValue>{{"enable_imu_fusion", true}});
 ```
 
@@ -173,11 +238,39 @@ References (formulas only, no code copied): Forster et al., "On-Manifold Preinte
 
 ## Viewer plugin
 
-The web viewer display for this library lives here in `viz/` (like srf-nav's), built only where srf-viz's `srf_viz::web` exists:
+![A simulated robot from above on its map with two arrows: pink odom from the wheels and blue odometry/filtered from the EKF](docs/images/odometry-arrows.png)
+
+*The web plugin in simulation, after about 5 m of driving: `odom` (pink, wheels only) has turned away from `odometry/filtered` (blue, wheels + gyro).*
+
+The viewer plugins for this library live here in `viz/` (like srf-nav's). Each is built only where its srf-viz target (`srf_viz::web`, `srf_viz::qt`, `srf_viz::tui`) exists:
 
 | Viewer | Target | Register |
 |---|---|---|
 | Web | `srf_localization::viz_web` | `srf_localization::viz::register_web_plugins(registry, {"odometry"})` (`srf_localization_web_plugins.hpp`) — `odom` and `odometry/filtered` as position arrows and the robot trail on the 2D/3D views; relays both topics (`/plugins/odometry.js`, no panel) |
+| Qt | `srf_localization::viz_qt` | `srf_localization::viz::register_qt_plugins(registry, {"odometry"})` (`srf_localization_qt_plugins.hpp`) — a panel with pose and velocity of both topics and the gap between them |
+| Terminal | `srf_localization::viz_tui` | `registry.add("odometry", [] { return std::make_unique<srf_localization::viz::OdometryTuiPlugin>(); })` (`tui/odometry_plugin.hpp`) — arrows on the map and a page with the same numbers and the speed over time |
+
+## Measured
+
+`icp_odometry` in synthetic scenes (unit tests, one run with a fixed seed, 2026-12-24, CPU):
+
+| Situation | Setting | Error |
+|---|---|---|
+| Hand-held walk in a room, 2.5 m, 10 Hz | defaults | 0.2 cm at the end |
+| The same at 5.5 Hz with depth noise | defaults | 0.7 cm |
+| Corridor, pattern on walls and floor, 2 m forward | `color_noise` 0 → 0.03 | **2 m** (not seen at all) → 0.6 cm |
+| Bare wall close in front, 0.75 m sideways | `photometric` off → on | **58 cm, 28°** → 0.6 cm, 0.7° |
+| Turning past bare walls | `enable_imu_fusion` off → on | **12 m** → 13 cm |
+| A person walks into view, camera still | `reject_free_space_points` off → on | **162 cm** → 10 cm (more cases in the parameter table) |
+
+Real: seven hand-held D435 + iPhone recordings in a maze of about 440 × 380 cm, each replayed with three voxel sizes (2026-12-23). A replay succeeds when it is never more than 5° and 30 cm off the maze:
+
+| `gyro_bias_sigma` | odometry alone | with loops closed by srf-cartographer |
+|---|---|---|
+| `0.02` (default) | 12 / 21 | 13 / 21 |
+| `0.0001` (iPhone) | 12 / 21 | 18 / 21 (three of the five more are close to the limit) |
+
+Time per cloud: *Cost* [above](#icp_odometry--odometry-from-point-clouds-alone). `visual_odometry`: the walks in [its section](#visual_odometry--odometry-from-one-camera-with-or-without-an-imu). Neither has been measured on a robot's computer (Raspberry Pi) yet.
 
 ## Build
 

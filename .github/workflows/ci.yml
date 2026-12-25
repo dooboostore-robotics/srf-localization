@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     container: ubuntu:26.04
     steps:
-      - run: apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y g++ cmake ninja-build zlib1g-dev libjpeg-dev libzstd-dev
+      - run: apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y g++ cmake ninja-build zlib1g-dev libjpeg-dev libzstd-dev libsodium-dev
       - uses: actions/checkout@v4
         with:
           path: srf-localization
@@ -49,7 +49,7 @@ jobs:
         with:
           repository: dooboostore-robotics/srf-tf
           path: srf-tf
-      - run: brew install ninja zstd jpeg-turbo
+      - run: brew install ninja zstd libsodium jpeg-turbo
       - run: cmake -S srf-localization -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSRF_ENGINE_DIR="$GITHUB_WORKSPACE/srf-engine" -DSRF_TF_DIR="$GITHUB_WORKSPACE/srf-tf" -DCMAKE_PREFIX_PATH="$(brew --prefix jpeg-turbo)"
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure

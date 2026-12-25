@@ -397,6 +397,51 @@ SRF_TEST(icp_odometry_pair_filters_keep_a_walk) {
   CHECK(normal[0] < off[0] + 0.02 && edges[0] < off[0] + 0.02);
 }
 
+// 4.5 m 앞이 막힌 복도 (앞뒤는 먼 벽만 약하게 잡는다) 에 서 있는데 사람이 3.5 → 1.7 m 로 걸어온다. 반환: 카메라가 움직였다고 본 가장 먼 거리.
+// 처음엔 벽 6 m · 사람 1.3 m 까지 · 문턱 0.05 m 로 적었으나 거르기가 못 막아 (2.01 → 1.97 m) 막는 범위로 줄였다 (벽 4.5 m, 사람 1.7 m 까지, 0.15 m).
+// 못 막는 범위: 끝 벽 5 m 부터 (사람이 약 2.2 m 에 왔을 때부터). 몸은 다 걸러지는데 바닥에서 30 cm 까지의 발치가 남는다: 바로 뒤가 바닥이라
+// 깊이 차이가 잡음 여유 (거리 제곱) 안이다. 벽이 멀수록 벽이 약하게 잡아 이 점들에 끌려간다. 여유를 0 으로 하면 벽 6 m 는 0.33 m, 벽 8 m 는 그대로 1.8 m
+static double watch_a_walker(bool reject) {
+  std::mt19937 random(8);
+  IcpOdometry::Options options = on_cpu();
+  options.voxel_size = 0.04, options.reject_free_space_points = reject;
+  IcpOdometry odometry(options);
+  const Pose body = make_pose({0.0, 0.0, 1.3}, srf_engine::math::from_yaw(0.0));
+  double worst = 0.0;
+  for (int k = 0; k < 90; ++k) {
+    const double t = k / 30.0, x = 3.5 - 1.1 * std::clamp(t - 1.0, 0.0, 1.64);
+    Scene scene{{-1000.0, -1.2, -1.0}, {4.5, 1.2, 1000.0}, {}};
+    if (t >= 1.0) scene.boxes = {{{x, -0.25, 0.0}, {x + 0.3, 0.25, 1.7}}};
+    odometry.add_frame(depth_cloud(scene, body, random, true), kBaseFromCamera, t);
+    worst = std::max(worst, distance(odometry.pose(), Pose{}));
+  }
+  std::cout << "    icp_odometry walker (reject " << reject << "): camera stood still, moved " << worst << " m\n";
+  return worst;
+}
+
+SRF_TEST(icp_odometry_free_space_points_do_not_drag_the_camera) {
+  CHECK(watch_a_walker(false) > 0.5);
+  CHECK(watch_a_walker(true) < 0.15);  // 다 못 막는다: 0.10 m 남는다 (끄면 1.6 m)
+}
+
+// 걷는 동안 새로 보이는 벽 · 상자는 들어온 것이 아니다
+SRF_TEST(icp_odometry_free_space_rejection_keeps_a_walk) {
+  std::array<double, 2> worst{};
+  for (const bool reject : {false, true}) {
+    std::mt19937 random(7);
+    IcpOdometry::Options options = on_cpu();
+    options.voxel_size = 0.04, options.reject_free_space_points = reject;
+    IcpOdometry odometry(options);
+    const auto truth = handheld_trajectory(120, 1.0 / 30.0);
+    for (std::size_t k = 0; k < truth.size(); ++k) {
+      odometry.add_frame(depth_cloud(kRoom, truth[k], random, true), kBaseFromCamera, static_cast<double>(k) / 30.0);
+      worst[reject ? 1 : 0] = std::max(worst[reject ? 1 : 0], distance(compose(truth[0], odometry.pose()), truth[k]));
+    }
+  }
+  std::cout << "    icp_odometry free space rejection, handheld walk: worst " << worst[0] << " -> " << worst[1] << " m\n";
+  CHECK(worst[1] < worst[0] + 0.02);
+}
+
 // rgb 0 은 검정이 아니라 "색 없음" 이다: 카메라를 따라다니는 화각 가장자리가 무늬가 되면 안 움직인 줄 안다
 SRF_TEST(icp_odometry_reads_rgb_zero_as_no_color) {
   const auto narrow = blind_wall_walk(true, true);

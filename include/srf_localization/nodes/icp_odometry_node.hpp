@@ -71,6 +71,8 @@ class IcpOdometry {
     bool reject_depth_edges = false;  // 앞뒤 물체의 깊이가 갈라지는 가장자리의 점은 맞추기에 안 쓴다 (지도에는 넣는다)
     // photometric: 열쇠 장의 점이 가야 할 화소에 더 가까운 것이 보이면 (앞 물체에 가렸다) 밝기 짝에서 뺀다
     bool photometric_depth_check = false;
+    // 최근에 빈 자리로 본 곳에 나타난 점 (걸어 들어온 사람) 은 맞추기에도 지도에도 안 쓴다. 깊이 카메라용 (화각 약 120 x 80 칸), continuous_time 없이
+    bool reject_free_space_points = false;
   };
   // parent_from_child: 회전 (행 우선 3x3) + 이동
   struct Pose {
@@ -170,7 +172,7 @@ class IcpOdometryNode final : public srf_engine::Node {
   srf_engine::Parameter<bool> level_to_planes_;
   srf_engine::Parameter<bool> photometric_;
   srf_engine::Parameter<double> max_normal_angle_;
-  srf_engine::Parameter<bool> reject_depth_edges_, photometric_depth_check_;
+  srf_engine::Parameter<bool> reject_depth_edges_, photometric_depth_check_, reject_free_space_points_;
   srf_engine::Parameter<double> color_noise_;
   srf_engine::Parameter<std::string> motion_model_;
   srf_engine::Parameter<std::string> wheel_odom_topic_;

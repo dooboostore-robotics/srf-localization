@@ -1,21 +1,79 @@
 [English](README.md) · 한국어
 
-# srf-localization — 로봇이 어디에 있는가: 바퀴 odometry, 점구름 odometry와 EKF
+# srf-localization — 로봇이 어디에 있는가: 바퀴 · 점구름 · 영상 odometry와 EKF
 
-> **요약**: **diff_drive_odometry**는 `joint_states`의 바퀴 각도를 적분해 `odom` frame 기준 로봇 pose를 구하고 `odom`(과 `odom → base_footprint` TF)을 publish합니다. **icp_odometry**는 같은 일을 깊이 점구름만으로 합니다(손에 든 카메라, 바퀴 · IMU 없음 — rtabmap_odom `icp_odometry` / KISS-ICP 와 같은 역할). **visual_odometry**는 카메라 하나의 영상만으로, 또는 IMU 와 같이 합니다(isaac_ros_visual_slam / VINS-Mono 와 같은 역할). **ekf**는 바퀴 odometry와 IMU를 확장 칼만 필터(EKF)로 융합해 `odometry/filtered`(와 TF)를 publish합니다. ROS 2의 diff_drive odometry, robot_localization의 ekf_node와 같은 역할입니다. 지도 기반 보정(`map → odom`)은 [srf-cartographer](https://github.com/dooboostore-robotics/srf-cartographer)가 맡습니다.
+**얼마나 왔는지 안다.** 로봇의 odometry를 C++로 만들었다. 바퀴, 깊이 카메라, 보통 카메라 하나 가운데 있는 것으로 재고, EKF가 자이로를 더한다. [소개 페이지](https://dooboostore-robotics.github.io/package/srf-localization).
 
-[srf 패밀리](https://github.com/dooboostore-robotics/srf#the-srf-family)의 일부입니다: 정적 라이브러리 하나 `srf_localization`(CMake target `srf_localization::srf_localization`)이며 [srf-engine](https://github.com/dooboostore-robotics/srf-engine)과 [srf-tf](https://github.com/dooboostore-robotics/srf-tf) 위에 만들어졌습니다. srf-engine에서 분리되어 나왔습니다(이전에는 `srf_engine::nodes::DiffDriveOdometry` / `Ekf`). node 이름, parameter, topic, TF는 바뀌지 않았습니다.
+```mermaid
+flowchart LR
+    J["바퀴 각도"] --> W["diff_drive_odometry"]
+    P["깊이 점구름"] --> I["icp_odometry"]
+    C["영상,<br/>렌즈 값"] --> V["visual_odometry"]
+    W -- "odom" --> E["ekf"]
+    M["IMU"] --> E
+    E --> F["odometry/filtered,<br/>odom → base"]
+    I --> O["odom,<br/>odom → base"]
+    V --> O
+```
+
+| 바퀴가 있으면 | 바퀴가 없으면 | 틀린 만큼 적는다 |
+|---|---|---|
+| 바퀴 각도가 위치가 된다. EKF가 IMU의 자이로를 더해, 바퀴가 미끄러질 때 방향이 덜 틀어진다. | 손에 든 깊이 카메라로도 된다. `icp_odometry`가 점구름을 지난 몇 초의 것에 맞춘다. 카메라 하나로도 되고, IMU는 있어도 없어도 된다. | 무엇을 쟀고 무엇이 실패했는지, 로봇 컴퓨터에서 아직 안 해 본 것은 무엇인지 [잰 값](#잰-값)에 있다. |
+
+## 해 보기: 바퀴가 나를 어디로 데려갔나
+
+두 바퀴가 2초 동안 돈다. 오른쪽이 조금 빠르다. 로봇은 왼쪽으로 돌며 앞으로 간다:
+
+```text
+x 0.40 m, y 0.14 m, turned 39 deg
+```
+
+```cpp
+#include <cstdio>
+#include <thread>
+#include "srf_localization/nodes/diff_drive_odometry_node.hpp"
+
+int main() {
+  srf_engine::Context context;
+  // wheels: radius 0.033 m, 0.288 m apart
+  srf_localization::DiffDriveOdometryNode odometry(context);
+  srf_engine::Node encoders(context, "encoders");
+  for (int i = 0; i <= 100; ++i) {  // two seconds, the right wheel a little faster
+    const double t = 0.02 * i;
+    encoders.publish("joint_states", srf_engine::msgs::JointState{
+        {t}, {"wheel_left_joint", "wheel_right_joint"}, {5.0 * t, 8.0 * t}});
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  std::printf("x %.2f m, y %.2f m, turned %.0f deg\n",
+              odometry.x(), odometry.y(), odometry.yaw() * 57.2958);
+}
+```
+
+여기서는 바퀴 값을 지어냈다. 로봇에서는 드라이버가 `joint_states`를 publish한다. [빌드](#빌드)대로 빌드한다.
+
+## 무엇이 들어 있나
+
+> **요약**: **diff_drive_odometry**는 `joint_states`의 바퀴 각도를 적분해 `odom` frame 기준 로봇 pose를 구하고 `odom`(과 `odom → base_footprint` TF)을 publish한다. **icp_odometry**는 같은 일을 깊이 점구름만으로 한다(손에 든 카메라, 바퀴 · IMU 없음 — rtabmap_odom `icp_odometry` / KISS-ICP 와 같은 역할). **visual_odometry**는 카메라 하나의 영상만으로, 또는 IMU 와 같이 한다(isaac_ros_visual_slam / VINS-Mono 와 같은 역할). **ekf**는 바퀴 odometry와 IMU를 확장 칼만 필터(EKF)로 융합해 `odometry/filtered`(와 TF)를 publish한다. ROS 2의 diff_drive odometry, robot_localization의 ekf_node와 같은 역할이다. 지도 기반 보정(`map → odom`)은 [srf-cartographer](https://github.com/dooboostore-robotics/srf-cartographer)가 맡는다.
+
+[srf 패밀리](https://github.com/dooboostore-robotics/srf/blob/main/README_KO.md#srf-패밀리)의 일부다: 정적 라이브러리 하나 `srf_localization`(CMake target `srf_localization::srf_localization`)이며 [srf-engine](https://github.com/dooboostore-robotics/srf-engine)과 [srf-tf](https://github.com/dooboostore-robotics/srf-tf) 위에 만들었다. srf-engine에서 분리되어 나왔다(이전에는 `srf_engine::nodes::DiffDriveOdometry` / `Ekf`). node 이름, parameter, topic, TF는 바뀌지 않았다.
 
 | 헤더 | 내용 |
 |---|---|
-| `srf_localization/nodes/diff_drive_odometry_node.hpp` | `DiffDriveOdometryNode`, `ODOM_TOPIC_NAME` — [문서](docs/diff_drive_odometry.md) |
-| `srf_localization/nodes/ekf_node.hpp` | `EkfNode`, `FILTERED_TOPIC_NAME` — [문서](docs/ekf.md) |
+| `srf_localization/nodes/diff_drive_odometry_node.hpp` | `DiffDriveOdometryNode`, `ODOM_TOPIC_NAME` — [문서](docs/diff_drive_odometry_KO.md) |
+| `srf_localization/nodes/ekf_node.hpp` | `EkfNode`, `FILTERED_TOPIC_NAME` — [문서](docs/ekf_KO.md) |
 | `srf_localization/nodes/icp_odometry_node.hpp` | `IcpOdometryNode` (node), `IcpOdometry` (알고리즘, node 없음) — [아래](#icp_odometry--점구름만으로-하는-odometry) |
 | `srf_localization/nodes/visual_odometry_node.hpp` | `VisualOdometryNode` (node), `VisualOdometry` (알고리즘, node 없음) — [아래](#visual_odometry--카메라-하나로-하는-odometry-imu-는-있어도-없어도) |
+
+## 흐름
+
+로봇 하나에 `odom` 을 내는 것은 하나만 고른다. `icp_odometry` 와 `visual_odometry` 도 IMU 를 받을 수 있고, `ekf` 가 없으면 `diff_drive_odometry` 가 TF 도 낸다. 안의 짜임: [docs/architecture.md](docs/architecture_KO.md) (영어). 속도 · 정확도: [잰 값](#잰-값).
 
 **3D (드론처럼 높이가 있는 로봇)**: `ekf` 에 `two_d_mode: false` 를 주면 (opt-in, 기본 `true` = 지상 로봇, 예전과 같다) odom 의 `z`, `vy`, `vz` (config 자리 2, 7, 8) 도 추정해 `odometry/filtered` 와 TF 에 낸다. 바퀴 odometry 는 2D 그대로 (바퀴로는 높이를 알 수 없다). 지도 기반 `map → odom` 은 srf-cartographer — 여기 `icp_odometry` 는 그것이 고칠 바탕인 `odom → base` 를 끊임없이 낼 뿐이다.
 
 ```cpp
+#include "srf_localization/nodes/diff_drive_odometry_node.hpp"
+#include "srf_localization/nodes/ekf_node.hpp"
+
 auto odometry = std::make_unique<srf_localization::DiffDriveOdometryNode>(context, "diff_drive_odometry",
     std::map<std::string, srf_engine::ParamValue>{{"wheel_radius", 0.033}, {"wheel_separation", 0.16}, {"publish_tf", false}});
 auto ekf = std::make_unique<srf_localization::EkfNode>(context);  // odom + imu → odometry/filtered, odom → base_footprint
@@ -42,9 +100,9 @@ auto ekf = std::make_unique<srf_localization::EkfNode>(context);  // odom + imu 
 - **3D**: 손의 움직임 그대로 6 자유도를 추적해 낸다. 2D 로 누르는 것은 cartographer 가 한다.
 - **스레드**: 짝 찾기 + 쌓기를 늘 떠 있는 일꾼들이 인덱스 구간으로 나눠 돈다 (`accumulate()`).
 - **GPU** (`device`, 기본 `auto`): 가장 가까운 지도 점 찾기 (3×3×3 · 5×5×5 복셀 훑기, 라이다 · RealSense 프로파일에서 정합 시간의 65–85 %) 를 OpenCL 커널로, 점 하나에 work-item 하나. 장치는 cuda → gpu → mps 순서의 첫 장치 (srf-engine `select_opencl_device`). 찾기는 float 로, float 거리로는 cpu 처럼 못 가르는 점 (오차 한도 안에 맞수 · gate 경계 · 복셀 경계에 붙은 점 — 점의 ~1–2 %) 은 못 가름으로 돌려주고 cpu 가 그 점만 double 로 다시 찾는다. 그래서 짝은 늘 cpu 와 같다. 잔차 · 가중 · JᵀWJ 합은 cpu 가 같은 double 코드로 내니 자세가 `device: cpu` 와 비트까지 같다. (예전에는 float 짝을 그대로 써서, 깨지기 쉬운 장에서 드물게 갈린 짝 하나가 라이다 odom 을 갈라 놓았다 — 사무실 라이다 CT 밀림 0.6 % → 2.6 %.) 두 지도 (고운 · 굵은) 는 GPU 에 그대로 두고 (열린 주소 해시 + 칸마다 고정 20 점 자리) 장마다 `update_map` 이 바꾼 · 지운 칸만 흩뿌려 쓴다. 단위 시험과 300 장 재생 (RealSense + 바닥 나누기, 라이다 CT 복셀 0.05 · 0.1): cpu 와 GPU 자세 차가 모든 장에서 정확히 0. 바뀐 칸만 올리기 대 장마다 전부 다시 올리기: 지도 반지름 4–5 m (칸이 지워지고 다시 들어온다) 로 400 장 자세가 같다. 고른 장치와 까닭은 시작할 때 로그 (`ICP odom: 짝 찾기 장치 cuda (…)`). srf-engine 이 OpenCL 을 찾았을 때만 빌드 (`SRF_ENGINE_HAS_OPENCL`), 아니면 · GPU 가 없으면 · 커널 빌드가 안 되면 cpu.
-- **정확도** (rgbd-slam 시뮬, 손에 든 RealSense, seed 42, 녹화한 점구름을 재생해 odom 과 진실 비교): 120 m / 300 s 에서 끝 오차 0.4–1.3 %, 최악 ≤ 1.8 m (~9 Hz · ~4.5 Hz). 기본 설정은 기울기가 14° 까지 · z 가 ~0.7 m 까지 흐르고, `ground_segmentation` 을 켜면 비슷한 끝 오차로 기울기 ≤ 3.4°, z ≤ 0.4 m. ~3 Hz 에서는 아직 돌 때 깨진다. 손에 든 3D 라이다 (Mid-360 꼴, 50–65 m): 끝 오차 0.2–0.4 %, `continuous_time` 이 큰 실패 하나를 없앤다 (복셀 0.2, 1.2 m/s: 13 % → 0.6 %) · 복셀 0.1 최악 오차를 줄인다 (0.75 → 0.31 m). 대신 기울기가 더 흔들리고 (10° 까지) 한 자세로도 잘 맞는 곳에선 나을 게 없다. CT 에 `ground_segmentation` 을 더하면: 시뮬 lidar2 z 오차 최대 1.57 → 0.08 m · 기울기 최대 9.9 → 3.7° (끝 오차는 같다), lidar1 은 그대로. 벤치 녹화 (사무실 · 코워킹 손에 든 라이다, cartographer 와 함께) 에서 odom z 최대 0.21 → 0.07 m (사무실) 이지만 사무실 odom 밀림 0.56 → 6.1 % (코워킹은 둘 다 0.05 %) — 모두 보면 낫지 않다.
-- **비용** (24 코어 데스크톱, Release, CPU): 단위 시험에서 424x240 점구름 (~92k 점) 한 장에 평균 ~11 ms, 최악 ~15 ms. 실물 D435 녹화 셋을 30 fps 박자로 (칸 4 cm, 6 자유도, 색, 일꾼 12, load 5–9): 중앙 10–15 ms, 95 % 19–22 ms. 이웃 칸은 가까운 것부터 보고, 이미 찾은 점보다 가까울 수 없는 칸은 안 연다 (27 · 125 칸을 다 본 것과 짝이 같다).
-  cpu 대 GPU (RTX 5060 Laptop, 시뮬 300 장 재생, 장당 ms, 두 쪽 자세가 같다. 한가할 때 = load average 1.5–4, "4 코어" = `taskset` 으로 4 코어에 묶고 일꾼은 기본 24, 부하 3–11):
+- **정확도** (2026-12-23 까지 잰 값, rgbd-slam 시뮬, 손에 든 RealSense, seed 42, 녹화한 점구름을 재생해 odom 과 진실 비교): 120 m / 300 s 에서 끝 오차 0.4–1.3 %, 최악 ≤ 1.8 m (~9 Hz · ~4.5 Hz). 기본 설정은 기울기가 14° 까지 · z 가 ~0.7 m 까지 흐르고, `ground_segmentation` 을 켜면 비슷한 끝 오차로 기울기 ≤ 3.4°, z ≤ 0.4 m. ~3 Hz 에서는 아직 돌 때 깨진다. 손에 든 3D 라이다 (Mid-360 꼴, 50–65 m): 끝 오차 0.2–0.4 %, `continuous_time` 이 큰 실패 하나를 없앤다 (복셀 0.2, 1.2 m/s: 13 % → 0.6 %) · 복셀 0.1 최악 오차를 줄인다 (0.75 → 0.31 m). 대신 기울기가 더 흔들리고 (10° 까지) 한 자세로도 잘 맞는 곳에선 나을 게 없다. CT 에 `ground_segmentation` 을 더하면: 시뮬 lidar2 z 오차 최대 1.57 → 0.08 m · 기울기 최대 9.9 → 3.7° (끝 오차는 같다), lidar1 은 그대로. 벤치 녹화 (사무실 · 코워킹 손에 든 라이다, cartographer 와 함께) 에서 odom z 최대 0.21 → 0.07 m (사무실) 이지만 사무실 odom 밀림 0.56 → 6.1 % (코워킹은 둘 다 0.05 %) — 모두 보면 낫지 않다.
+- **비용** (24 코어 노트북, Release, CPU): 단위 시험에서 424x240 점구름 (~92k 점) 한 장에 평균 14 – 18 ms, 최악 18 – 37 ms. 다른 일이 도는 동안 잰 것이고 (load average 14 – 16, 2026-12-24), 부하가 25 로 오르면 평균 30 – 37 ms. 실물 D435 녹화 셋 (2026-12-23) 을 30 fps 박자로 (칸 4 cm, 6 자유도, 색, 일꾼 12, load 5–9): 중앙 10–15 ms, 95 % 19–22 ms. 이웃 칸은 가까운 것부터 보고, 이미 찾은 점보다 가까울 수 없는 칸은 안 연다 (27 · 125 칸을 다 본 것과 짝이 같다).
+  CPU 대 GPU (2026-12-23 까지 잰 값, RTX 5060 Laptop, 시뮬 300 장 재생, 장당 ms, 두 쪽 자세가 같다. 한가할 때 = load average 1.5–4, "4 코어" = `taskset` 으로 4 코어에 묶고 일꾼은 기본 24, 부하 3–11):
 
   | 점구름 | cpu 한가 | GPU 한가 | cpu 4 코어 | GPU 4 코어 |
   |---|---|---|---|---|
@@ -60,8 +118,10 @@ auto ekf = std::make_unique<srf_localization::EkfNode>(context);  // odom + imu 
 | 입력 | `points_topic` (기본 `camera/depth/color/points`) | `sensor_msgs/PointCloud2` | 카메라 좌표 깊이 점구름 (x · y · z FLOAT32), `QOS_SENSOR_DATA` |
 | 입력 | `tf_static` / `tf` | `tf2_msgs/TFMessage` | `base_frame → 점구름 frame` (robot_state_publisher). 없으면 그 프레임은 경고와 함께 버린다 |
 | 입력 | `wheel_odom_topic` (`motion_model: wheel` 일 때만) | `nav_msgs/Odometry` | 바퀴 odom. 점구름 사이 상대 이동이 첫 추정. 첫 메시지 전 점구름은 버린다 |
-| 출력 | `odom` | `nav_msgs/Odometry` | `frame_id` = `odom_frame`, `child_frame_id` = `base_frame`, twist 는 `base_frame` 기준 |
-| 출력 | `tf` | `tf2_msgs/TFMessage` | `odom_frame → base_frame` (`publish_tf` 일 때) |
+| 입력 | `imu_topic` (`enable_imu_fusion` 일 때만) | `sensor_msgs/Imu` | 자이로. 구름이 이것을 기다린다, 많아야 구름 5 장이나 0.3 초 |
+| 출력 | `odom` | `nav_msgs/Odometry` | `frame_id` = `odom_frame`, `child_frame_id` = `base_frame` (`footprint_frame` 을 정하면 그것), twist 는 자식 frame 기준 |
+| 출력 | `tf` | `tf2_msgs/TFMessage` | `odom_frame → base_frame` (`publish_tf` 일 때). `footprint_frame` 을 정하면 `odom_frame → footprint_frame → base_frame` |
+| 출력 | `<이름>/leveled` (`level_to_floor` 일 때만) | `geometry_msgs/PoseStamped` | odom 을 세울 때 한 번: 옛 odom 에서 본 새 odom |
 
 | 파라미터 | 타입 | 기본값 | 설명 |
 |---|---|---|---|
@@ -90,6 +150,7 @@ auto ekf = std::make_unique<srf_localization::EkfNode>(context);  // odom + imu 
 | `max_normal_angle` | double | `0.0` | 이번 장의 면과 지도의 면이 이 각도 (rad) 넘게 다른 짝은 버린다, `0` = 끔. 고운 단계만. `continuous_time` · 바퀴 모델과 같이 못 켠다 (읽기 전용) |
 | `reject_depth_edges` | bool | `false` | 깊이가 다른 면으로 갈라지는 가장자리의 점은 맞추기에 안 쓴다 (지도에는 넣는다). `continuous_time` · 바퀴 모델과 같이 못 켠다 (읽기 전용) |
 | `photometric_depth_check` | bool | `false` | 열쇠 점의 화소에 지금 더 가까운 것이 보이면 (가렸다) 밝기 맞추기에서 뺀다. `photometric` 과 같이 켠다 (읽기 전용) |
+| `reject_free_space_points` | bool | `false` | 최근 장이 그 너머를 본 (비어 있던) 자리에 나타난 점, 곧 걸어 들어온 사람은 맞추기에도 지도에도 안 쓴다. 뒤가 안 보이던 곳 (8 m 밖 · 깊이 구멍) 에 나타난 것과 처음부터 있던 것은 못 거르고, 앞뒤를 먼 벽만 잡아 주는 곳에서는 못 막을 수 있다: 합성 복도에 서 있을 때 끌려간 거리가 끝 벽 4.5 m · 사람 1.7 m 까지 1.62 → 0.10 m, 끝 벽 6 m · 사람 1.3 m 까지는 2.01 → 1.97 m (끝 벽 5 m 부터 사람이 약 2.2 m 에 오면 끌려간다). 발치 30 cm 는 바로 뒤 바닥과 깊이가 비슷해 남고, 먼 벽은 이 점들을 이길 만큼 세게 못 잡기 때문이다. 깊이 카메라용, `continuous_time` 과 같이 못 켠다 (읽기 전용) |
 | `enable_imu_fusion` | bool | `false` | 장 사이의 회전을 자이로 (`imu_topic`) 에서 받는다. `base_frame` → IMU 의 TF 가 있어야 한다. 6 자유도에서만 (읽기 전용) |
 | `imu_topic` | string | `"imu/data"` | `sensor_msgs/Imu`. `angular_velocity` 만 쓴다 (읽기 전용) |
 | `imu_time_offset` | double | `0.0` | IMU 의 시각이 구름보다 늦은 만큼 (초) (읽기 전용) |
@@ -102,6 +163,8 @@ auto ekf = std::make_unique<srf_localization::EkfNode>(context);  // odom + imu 
 | `device` | string | `"auto"` | 짝 찾기를 어디서: `auto` · `cuda` · `gpu` · `mps` (OpenCL GPU, 고른 것부터 cuda → gpu → mps 순서로) 또는 `cpu`. 없으면 cpu (읽기 전용) |
 
 ```cpp
+#include "srf_localization/nodes/icp_odometry_node.hpp"
+
 auto icp = std::make_unique<srf_localization::IcpOdometryNode>(context);  // camera/depth/color/points → odom, odom → base_link
 ```
 
@@ -132,7 +195,7 @@ auto icp = std::make_unique<srf_localization::IcpOdometryNode>(context);  // cam
 | 입력 | `tf_static` | `tf2_msgs/TFMessage` | `base_frame` → 카메라 · IMU frame (각 메시지의 `frame_id`) |
 | 출력 | `odom` · `tf` | `nav_msgs/Odometry` | `odom_frame → base_frame`, 6 자유도. 스위치: `enable_odom` · `publish_tf` |
 | 출력 | `points` (`points_topic`) | `sensor_msgs/PointCloud2` | `odom_frame` 의 특징점 지도, latched. 스위치: `enable_points` |
-| 출력 | `diagnostics` | `diagnostic_msgs/DiagnosticArray` | `visual odometry`: 크기를 모르는 동안 WARN, 잃어버린 동안 ERROR. `scale` · `tracked` · `lost` · `relocalized` · `restarts` · `scale_breaks` · `frame_ms` |
+| 출력 | `diagnostics` | `diagnostic_msgs/DiagnosticArray` | `visual odometry`: 크기를 모르는 동안 WARN, 잃어버린 동안 ERROR. `mode` · `scale` · `scale_sigma` · `tracked` · `keyframes` · `lost` · `relocalized` · `restarts` · `scale_breaks` · `frame_ms` · `last_frame_ms` |
 
 `odom` · `tf` · `points` 를 다 끄면 영상을 풀지도 않는다.
 
@@ -143,11 +206,13 @@ auto icp = std::make_unique<srf_localization::IcpOdometryNode>(context);  // cam
 | `imu_time_offset` | `0.0` | IMU 의 시각이 카메라보다 늦은 만큼 (초) (읽기 전용) |
 | `imu_gravity_removed` | `false` | 폰의 앱이 중력을 뺀 가속도를 내면 (iOS 의 user acceleration) `true`: 같은 메시지의 자세로 되돌린다 (읽기 전용) |
 | `gyro_noise_density` · `gyro_random_walk` · `accel_noise_density` · `accel_random_walk` | `0.000244` · `0.000019393` · `0.001862` · `0.003` | isaac_ros_visual_slam 과 같다 (읽기 전용) |
-| `odom_frame` · `base_frame` | `"odom"` · `"base_link"` | |
+| `odom_frame` · `base_frame` | `"odom"` · `"base_link"` | `base_frame` 은 읽기 전용 |
 | `publish_tf` · `points_period` · `diagnostics_period` | `true` · `1.0` · `1.0` | |
-| `max_features` · `window` · `keyframe_parallax` | `200` · `10` · `20.0` | 점 · keyframe 수 · 640 폭에서의 px (읽기 전용) |
+| `max_features` · `window` · `keyframe_parallax` | `200` · `10` · `20.0` | 점 (50 – 2000) · keyframe 수 (4 – 40) · 640 폭에서의 px (읽기 전용) |
 
 ```cpp
+#include "srf_localization/nodes/visual_odometry_node.hpp"
+
 auto vo = std::make_unique<srf_localization::VisualOdometryNode>(context, "visual_odometry", std::map<std::string, srf_engine::ParamValue>{{"enable_imu_fusion", true}});
 ```
 
@@ -173,15 +238,43 @@ auto vo = std::make_unique<srf_localization::VisualOdometryNode>(context, "visua
 
 ## 뷰어 플러그인
 
-이 라이브러리의 웹 뷰어 표시는 여기 `viz/`에 있고(srf-nav와 같은 방식), srf-viz의 `srf_viz::web` target이 있는 곳에서만 빌드된다:
+![지도 위의 시뮬레이션 로봇을 위에서 본 그림: 분홍 화살표는 바퀴만의 odom, 파란 화살표는 EKF 의 odometry/filtered](docs/images/odometry-arrows.png)
+
+*시뮬레이션에서 5 m 쯤 달린 뒤의 웹 플러그인: 바퀴만 쓴 `odom` (분홍) 이 바퀴 + 자이로인 `odometry/filtered` (파랑) 에서 돌아가 있다.*
+
+이 라이브러리의 뷰어 플러그인은 여기 `viz/`에 있고(srf-nav와 같은 방식), 저마다 srf-viz의 target(`srf_viz::web` · `srf_viz::qt` · `srf_viz::tui`)이 있는 곳에서만 빌드된다:
 
 | 뷰어 | Target | 등록 |
 |---|---|---|
 | 웹 | `srf_localization::viz_web` | `srf_localization::viz::register_web_plugins(registry, {"odometry"})` (`srf_localization_web_plugins.hpp`) — `odom` · `odometry/filtered` 위치 화살표와 로봇이 지나온 길을 2D · 3D 화면에 그린다. 두 토픽을 중계한다 (`/plugins/odometry.js`, 패널 없음) |
+| Qt | `srf_localization::viz_qt` | `srf_localization::viz::register_qt_plugins(registry, {"odometry"})` (`srf_localization_qt_plugins.hpp`) — 두 토픽의 위치 · 속도와 둘의 차이를 보이는 패널 |
+| 터미널 | `srf_localization::viz_tui` | `registry.add("odometry", [] { return std::make_unique<srf_localization::viz::OdometryTuiPlugin>(); })` (`tui/odometry_plugin.hpp`) — 지도 위 화살표, 그리고 같은 숫자와 속도의 물결을 보이는 화면 |
+
+## 잰 값
+
+`icp_odometry`, 합성 장면 (단위 시험, 정해진 seed 로 한 번, 2026-12-24, CPU):
+
+| 상황 | 설정 | 오차 |
+|---|---|---|
+| 손에 들고 방 걷기 2.5 m, 10 Hz | 기본 | 끝에서 0.2 cm |
+| 같은 걸음, 5.5 Hz 에 깊이 잡음 | 기본 | 0.7 cm |
+| 벽 · 바닥에 무늬가 있는 복도, 앞으로 2 m | `color_noise` 0 → 0.03 | **2 m** (전혀 못 잰다) → 0.6 cm |
+| 맨벽 코앞, 옆으로 0.75 m | `photometric` 끔 → 켬 | **58 cm, 28°** → 0.6 cm, 0.7° |
+| 맨벽을 지나며 돌기 | `enable_imu_fusion` 끔 → 켬 | **12 m** → 13 cm |
+| 가만히 있는데 사람이 걸어 들어옴 | `reject_free_space_points` 끔 → 켬 | **162 cm** → 10 cm (다른 경우는 파라미터 표에) |
+
+실물: 약 440 × 380 cm 미로에서 손에 든 D435 + 아이폰 녹화 일곱을 칸 크기 셋으로 재생 (2026-12-23). 미로에서 한 번도 5° · 30 cm 넘게 벗어나지 않으면 성공:
+
+| `gyro_bias_sigma` | odometry 만 | srf-cartographer 가 loop 를 닫은 뒤 |
+|---|---|---|
+| `0.02` (기본) | 12 / 21 | 13 / 21 |
+| `0.0001` (아이폰) | 12 / 21 | 18 / 21 (늘어난 다섯 중 셋은 문턱 가까이) |
+
+구름 한 장의 시간은 [위](#icp_odometry--점구름만으로-하는-odometry)의 *비용*, `visual_odometry` 는 [그 절](#visual_odometry--카메라-하나로-하는-odometry-imu-는-있어도-없어도)의 걸음 표에 있다. 둘 다 로봇의 컴퓨터 (라즈베리파이) 에서는 아직 안 쟀다.
 
 ## 빌드
 
-srf-engine 이 쓰는 것에 더해 libjpeg (`libjpeg-dev`, macOS 는 `brew install jpeg-turbo`) 이 필요합니다. srf-engine과 srf-tf를 이 저장소 옆에 두세요(또는 `-DSRF_ENGINE_DIR=` / `-DSRF_TF_DIR=`를 넘기세요. 없으면 GitHub에서 한 번 받아옵니다):
+srf-engine 이 쓰는 것에 더해 libjpeg (`libjpeg-dev`, macOS 는 `brew install jpeg-turbo`) 이 필요하다. srf-engine과 srf-tf를 이 저장소 옆에 두세요(또는 `-DSRF_ENGINE_DIR=` / `-DSRF_TF_DIR=`를 넘기세요. 없으면 GitHub에서 한 번 받아온다):
 
 ```bash
 git clone https://github.com/dooboostore-robotics/srf-engine.git
@@ -192,7 +285,7 @@ cmake --build build -j"$(nproc)"
 ctest --test-dir build --output-on-failure      # srf_localization_tests
 ```
 
-내 프로젝트에서는 srf-engine과 srf-tf 다음에 추가합니다:
+내 프로젝트에서는 srf-engine과 srf-tf 다음에 추가한다:
 
 ```cmake
 add_subdirectory(../srf-localization srf_localization)
