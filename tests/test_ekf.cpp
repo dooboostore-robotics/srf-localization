@@ -29,7 +29,7 @@ SRF_TEST(ekf_frequency_is_live_and_topics_are_read_only) {
   if (response.results.size() == 2) {
     CHECK(response.results[0].successful);
     CHECK(!response.results[1].successful);
-    CHECK(response.results[1].reason.find("읽기 전용") != std::string::npos);
+    CHECK(response.results[1].reason.find("read-only") != std::string::npos);
   }
   bool found = false;
   for (const auto& timer : context.timers().stats())

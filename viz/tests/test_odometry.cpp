@@ -36,17 +36,17 @@ SRF_TEST(odometry_screen_shows_wheel_ekf_and_gap) {
   srf_viz::tui::TuiDriver drive(app, 120, 30);
 
   drive.press("o");  // 탭 글자 = 바로 그 탭
-  CHECK(drive.shows("메인 › 주행 기록"));
-  CHECK(drive.shows("바퀴 (odom): 없음"));
-  for (int i = 0; i < 50 && !drive.shows("차이"); ++i) {
+  CHECK(drive.shows("Main › Odometry"));
+  CHECK(drive.shows("wheels (odom): none"));
+  for (int i = 0; i < 50 && !drive.shows("difference"); ++i) {
     robot.publish("odom", odom(1.0, 0.0, 0.1), srf_engine::QOS_SENSOR_DATA);
     robot.publish("odometry/filtered", odom(1.3, 10.0, 0.1), srf_engine::QOS_SENSOR_DATA);
     std::this_thread::sleep_for(10ms);
     drive.draw();
   }
   CHECK(drive.shows("[odom] x 1.00  y 0.00  yaw 0.0°  v 0.10 m/s"));
-  CHECK(drive.shows("차이 (EKF − 바퀴): 0.300 m · 10.0°"));
-  CHECK(drive.shows("지도에 바퀴 odom 화살표 — ○ 꺼짐"));
+  CHECK(drive.shows("difference (EKF − wheels): 0.300 m · 10.0°"));
+  CHECK(drive.shows("On the map: Wheel arrow: ○ off"));
   drive.press("1").press("enter");
   CHECK(app.map().layer("odom")->visible());
 }

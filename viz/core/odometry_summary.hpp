@@ -6,6 +6,7 @@
 
 #include "srf_engine/math.hpp"
 #include "srf_engine/msgs.hpp"
+#include "srf_engine/util/i18n.hpp"
 
 namespace srf_localization::viz {
 
@@ -27,10 +28,7 @@ inline std::string gap_text(const srf_engine::msgs::Odometry& wheel, const srf_e
   double dyaw = std::fmod(srf_engine::math::yaw_of(b.orientation) - srf_engine::math::yaw_of(a.orientation), 2.0 * M_PI);
   if (dyaw > M_PI) dyaw -= 2.0 * M_PI;
   if (dyaw < -M_PI) dyaw += 2.0 * M_PI;
-  char text[96];
-  std::snprintf(text, sizeof(text), "차이 (EKF − 바퀴): %.3f m · %.1f°", std::hypot(b.position.x - a.position.x, b.position.y - a.position.y),
-                dyaw * 180.0 / M_PI);
-  return text;
+  return srf_engine::i18n::text("difference (EKF − wheels): %.3f m · %.1f°", std::hypot(b.position.x - a.position.x, b.position.y - a.position.y), dyaw * 180.0 / M_PI);
 }
 
 }  // namespace srf_localization::viz

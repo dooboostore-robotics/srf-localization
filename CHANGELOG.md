@@ -7,6 +7,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- The text of the viewer plugins is English in the source and shown in the language of the viewer (Korean: `lang/ko.json`; see "Texts in other languages" of srf-engine).
+
 ### Added
 
 - `visual_odometry` (`VisualOdometryNode`, algorithm `VisualOdometry`): odometry from one camera's images and `camera_info`, with or without an IMU (`enable_imu_fusion`, the name of isaac_ros_visual_slam). KLT against the last keyframe, two-view start (essential / homography), sliding window with marginalization, IMU preintegration in the same optimization, relocalization. Images alone do not know the scale and say so (position variance `1e6`, diagnostics); `camera_height` gives meters from the floor; with the IMU nothing is published until the scale is known. Needs libjpeg.

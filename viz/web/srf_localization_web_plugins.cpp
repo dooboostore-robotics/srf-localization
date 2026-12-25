@@ -6,10 +6,11 @@
 
 #include "srf_engine/net/net_protocol.hpp"
 #include "srf_engine/qos.hpp"
+#include "srf_viz/core/i18n.hpp"
 
 namespace srf_localization::viz {
 
-OdometryWebPlugin::OdometryWebPlugin() : VizWebPlugin({"odometry", "Odometry", "/plugins/odometry.js"}) {}
+OdometryWebPlugin::OdometryWebPlugin() : VizWebPlugin({"odometry", srf_viz::i18n::tr_later("Odometry"), "/plugins/odometry.js"}) {}
 
 void OdometryWebPlugin::configure(srf_viz::web::VizWebHost& host) {
   host.add_www(SRF_LOCALIZATION_VIZ_WEB_WWW);

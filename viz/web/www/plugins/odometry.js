@@ -1,5 +1,6 @@
 // 주행 기록 표시 (srf-localization): odom (바퀴) · odometry/filtered (EKF) 위치 · 방향 화살표, 로봇이 지나온 길 (trail).
 // ---- srf-viz 코어 app.js 에서 옮긴 그리기 함수가 그대로 돌게, 코어의 전역 이름을 host 로 잇는다 ----
+import { tr } from '../i18n.js';
 let host = null;
 let state = null;  // settings · latest · tf — 코어 state 와 같은 모양
 let context = null, context3d = null, view = null, worldToScreen = null, project3d = null;
@@ -113,9 +114,9 @@ function draw3dOdometry() {
 
 export function init(viewerHost) {
   bindHost(viewerHost);
-  host.addOverlay({ key: 'odom', topics: ['odom'], label: 'Odom', color: '#ff5fd2' });
-  host.addOverlay({ key: 'filtered', topics: ['odometry/filtered'], label: 'Odometry filtered', color: '#50dcff' });
-  host.addOverlay({ key: 'trail', topics: ['odometry/filtered'], label: 'Robot trail (지나온 길)', color: 'linear-gradient(#1b2230 20%, #ffffff 20% 80%, #1b2230 80%)' });  // 흰 선 · 어두운 테두리
+  host.addOverlay({ key: 'odom', topics: ['odom'], label: tr('Wheel odom'), color: '#ff5fd2' });
+  host.addOverlay({ key: 'filtered', topics: ['odometry/filtered'], label: tr('EKF filtered'), color: '#50dcff' });
+  host.addOverlay({ key: 'trail', topics: ['odometry/filtered'], label: tr('Trail'), color: 'linear-gradient(#1b2230 20%, #ffffff 20% 80%, #1b2230 80%)' });  // 흰 선 · 어두운 테두리
   // drawTrail 은 trail 을 꺼도 지나온 길을 계속 모은다 (그리기만 건너뛴다)
   host.addOverlay({ order: 46, order3d: 33, draw2d: in2d(() => { drawTrail(); drawOdometry(); }), draw3d: in3d(draw3dOdometry) });
 }
