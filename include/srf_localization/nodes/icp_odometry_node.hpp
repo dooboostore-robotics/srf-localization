@@ -73,6 +73,10 @@ class IcpOdometry {
     bool photometric_depth_check = false;
     // 최근에 빈 자리로 본 곳에 나타난 점 (걸어 들어온 사람) 은 맞추기에도 지도에도 안 쓴다. 깊이 카메라용 (화각 약 120 x 80 칸), continuous_time 없이
     bool reject_free_space_points = false;
+    // 영속도 갱신 (ZUPT, Skog et al. 2010): IMU (자이로 · 가속도) 가 0.5 초 동안 잠잠하면 센서가 멈춘 것이다 — 그 장은 맞추지 않고 자세를 그대로 둔다.
+    // 앞에서 얼굴 · 사람이 움직여도 odom 이 끌려가지 않는다. imu_fusion 과 같이, 가속도는 중력이 든 값으로.
+    // 떨림 없이 고르게 미끄러지는 것 (레일 · 매끈한 바닥의 로봇) 은 IMU 로는 멈춘 것과 같다: 거기서는 끈다
+    bool zero_velocity_update = false;
   };
   // parent_from_child: 회전 (행 우선 3x3) + 이동
   struct Pose {
@@ -94,7 +98,8 @@ class IcpOdometry {
                  const std::vector<float>* times = nullptr, const std::vector<std::array<std::uint8_t, 3>>* colors = nullptr);
   // imu_fusion: 자이로가 붙은 각도 (base_from_imu, 이동은 안 쓴다) 와 표본 (rad/s, imu 축). 시각은 구름과 같은 시계로, 늘어나는 차례로
   void set_imu_mount(const Pose& base_from_imu);
-  void add_imu(double stamp, const std::array<double, 3>& gyro);
+  // accel: m/s², 중력이 든 값 (REP 145). zero_velocity_update 만 쓴다 — 없으면 (0) 멈췄다고 보지 않는다
+  void add_imu(double stamp, const std::array<double, 3>& gyro, const std::array<double, 3>& accel = {});
   [[nodiscard]] bool imu_covers(double stamp) const;        // 이 시각의 장을 자이로로 풀 만큼 표본이 왔다
   struct GyroState {
     std::array<double, 3> bias{};   // rad/s
@@ -103,6 +108,7 @@ class IcpOdometry {
     bool used = false;              // 마지막 장의 회전을 자이로가 줬다
     bool still = false;             // 가만히 들고 있다고 봤다 (bias 를 배운다)
     double bias_sigma = 0.0;        // rad/s
+    bool resting = false;           // zero_velocity_update: 마지막 장은 멈춰 있어 자세를 그대로 뒀다
   };
   [[nodiscard]] GyroState gyro() const;
   [[nodiscard]] const Pose& pose() const;                   // odom_from_base
@@ -127,6 +133,7 @@ class IcpOdometry {
 // level_to_floor 로 odom 을 세운 장에는 <이름>/leveled (PoseStamped, 새 odom_from_옛 odom) 를 odom 보다 먼저 한 번 낸다 — 그때까지 쌓은 지도는 기울어 있으니 다시 시작한다.
 // enable_imu_fusion: 카메라에 묶은 폰 · IMU 의 자이로 (imu_topic) 가 장 사이의 회전을 준다. 붙은 각도는 tf (base_frame → IMU 의 frame_id) 에서.
 //   처음 2 초쯤 가만히 들고 있어야 자이로의 bias 를 배우고 쓰기 시작한다. IMU 가 안 오거나 tf 가 없으면 끈 것과 같이 돈다.
+// enable_zero_velocity_update: IMU 가 잠잠한 동안 odom 을 그대로 둔다 (enable_imu_fusion 과 같이).
 // 지도 기반 보정 (map -> odom) 은 그 위에서 srf-cartographer 가 한다. 자세는 3D 그대로 낸다 (cartographer 가 2D 로 눌러 쓴다).
 class IcpOdometryNode final : public srf_engine::Node {
  public:
@@ -181,6 +188,7 @@ class IcpOdometryNode final : public srf_engine::Node {
   srf_engine::Parameter<bool> enable_imu_fusion_;
   srf_engine::Parameter<std::string> imu_topic_;
   srf_engine::Parameter<double> imu_time_offset_;
+  srf_engine::Parameter<bool> enable_zero_velocity_update_;
   srf_engine::Parameter<double> gyro_noise_density_;
   srf_engine::Parameter<double> gyro_random_walk_;
   srf_engine::Parameter<double> gyro_bias_sigma_;

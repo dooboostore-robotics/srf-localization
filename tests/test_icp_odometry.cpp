@@ -1036,6 +1036,61 @@ SRF_TEST(icp_odometry_gyro_survives_a_gap) {
   CHECK(std::abs(gap.yaw) < 2.5 * kDeg);
 }
 
+// 카메라를 책상에 세워 두고 앞에서 얼굴이 좌우로 움직인다 (6 초까지). 그 뒤 손으로 앞으로 0.5 m 옮긴다 (2 초, 손 떨림 0.5°), 다시 멈춘다
+struct RestRun {
+  double dragged = 0.0, moving = 0.0, end = 0.0;  // 멈춘 동안 간 거리 · 옮기는 동안 가장 큰 오차 · 끝 오차 (m)
+  int held = 0, held_moving = 0;                  // 붙든 장 · 그중 옮기는 동안
+};
+static RestRun rest_run(bool zero_velocity, bool gravity = true) {
+  std::mt19937 random(8);
+  std::normal_distribution<double> gyro_noise(0.0, 0.003), accel_noise(0.0, 0.03);  // 책상 위 아이폰만큼
+  IcpOdometry::Options options = on_cpu();
+  options.voxel_size = 0.04, options.imu_fusion = true, options.zero_velocity_update = zero_velocity;
+  IcpOdometry odometry(options);
+  const Phone phone;
+  odometry.set_imu_mount(phone.mount);
+  const auto truth = [](double t) {
+    const double s = std::clamp((t - 6.0) / 2.0, 0.0, 1.0), shake = s > 0.0 && s < 1.0 ? 0.5 * kDeg : 0.0;
+    return make_pose({0.5 * s * s * (3.0 - 2.0 * s), 0.0, 1.3}, srf_engine::math::from_rpy(shake * std::sin(40.0 * t), shake * std::sin(31.0 * t), 0.0));
+  };
+  RestRun out;
+  double next = -0.6;
+  for (int k = 0; k < 135; ++k) {
+    const double t = k / 15.0;
+    for (; next < t + 0.05; next += 0.01) {
+      V3 gyro = phone.rate(truth, next), pull{0.0, 0.0, gravity ? 9.81 : 0.0};
+      const V3 before = truth(next - 0.005).translation, here = truth(next).translation, after = truth(next + 0.005).translation;
+      for (int a = 0; a < 3; ++a) pull[a] += (before[a] - 2.0 * here[a] + after[a]) / (0.005 * 0.005);
+      V3 accel = rotate(inverse(compose(truth(next), phone.mount)), pull);
+      for (int a = 0; a < 3; ++a) gyro[a] += gyro_noise(random), accel[a] += accel_noise(random);
+      odometry.add_imu(next + phone.late, gyro, accel);
+    }
+    const double side = t < 6.0 ? 0.25 * std::sin(1.5 * t) : 0.25 * std::sin(9.0);
+    const Scene scene{{-3.0, -2.5, 0.0}, {3.0, 2.5, 2.5}, {{{0.9, side - 0.35, 0.6}, {1.2, side + 0.35, 1.7}}}};
+    odometry.add_frame(depth_cloud(scene, truth(t), random, true), kBaseFromCamera, t);
+    const double error = distance(compose(inverse(truth(0.0)), truth(t)), odometry.pose());
+    if (t < 6.0) out.dragged = std::max(out.dragged, error);
+    else if (t < 8.0) out.moving = std::max(out.moving, error);
+    out.end = error;
+    out.held += odometry.gyro().resting, out.held_moving += odometry.gyro().resting && t > 6.2 && t < 7.9;
+  }
+  std::cout << "    icp_odometry face (zero velocity " << zero_velocity << ", gravity " << gravity << "): standing dragged " << out.dragged << " m, carried 0.5 m worst " << out.moving << " m, end "
+            << out.end << " m, held " << out.held << " / 135\n";
+  return out;
+}
+
+SRF_TEST(icp_odometry_zero_velocity_holds_the_pose_while_a_face_moves) {
+  const RestRun off = rest_run(false), on = rest_run(true);
+  CHECK(off.dragged > 0.03);
+  CHECK_EQ(0, off.held);
+  CHECK(on.dragged < 1e-9);
+  CHECK(on.held > 70);
+  CHECK_EQ(0, on.held_moving);  // 옮기는 동안은 붙들지 않는다
+  CHECK(on.moving < 0.08);
+  CHECK(on.end < 0.08);
+  CHECK_EQ(0, rest_run(true, false).held);  // 가속도에 중력이 없으면 (안 주는 IMU) 멈췄다고 하지 않는다
+}
+
 SRF_TEST(icp_odometry_gyro_says_what_it_cannot_see) {  // 모양 없는 복도: 앞뒤는 모른다고 하고, 잘못 잡은 속도로 끝없이 가지 않는다
   const Scene corridor{{-1000.0, -1.0, 0.0}, {1000.0, 1.0, 2.5}, {}};
   const GyroRun run = gyro_run(corridor, [](double t) { return make_pose({0.0, 0.0, 1.2}, srf_engine::math::from_yaw(10.0 * kDeg * std::sin(std::max(0.0, t - 3.0)))); }, 14.0, true);
@@ -1164,7 +1219,7 @@ SRF_TEST(icp_odometry_node_rejects_incomplete_config) {
   }
   CHECK(level_with_ground);
   for (const std::map<std::string, srf_engine::ParamValue>& wrong : std::vector<std::map<std::string, srf_engine::ParamValue>>{
-           {{"level_to_planes", true}}, {{"photometric", true}}, {{"enable_imu_fusion", true}, {"ground_segmentation", true}}, {{"photometric", true}, {"color_noise", 0.03}, {"ground_segmentation", true}}}) {
+           {{"level_to_planes", true}}, {{"photometric", true}}, {{"enable_imu_fusion", true}, {"ground_segmentation", true}}, {{"enable_zero_velocity_update", true}}, {{"photometric", true}, {"color_noise", 0.03}, {"ground_segmentation", true}}}) {
     bool rejected = false;
     try {
       srf_localization::IcpOdometryNode node(context, "e" + std::to_string(wrong.size()) + wrong.begin()->first, wrong);
