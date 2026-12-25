@@ -66,22 +66,22 @@ Result run(std::map<std::string, srf_engine::ParamValue> parameters) {
 
 }  // namespace
 
-// 기본값 (two_d_mode=true): z · vy · vz 를 켜도 보지 않고, 값은 바꾸기 전 코드가 낸 것과 비트 단위로 같다.
+// 기본값 (two_d_mode=true): z · vy · vz 를 켜도 보지 않고, 값은 바꾸기 전 코드가 낸 것과 같다 (1e-12: 다른 CPU · 컴파일러는 마지막 비트가 다르다).
 SRF_TEST(ekf_2d_default_is_unchanged) {
   const auto result = run({{"odom0_config", config({0, 1, 2, 5, 6, 7, 8, 11})}});
   const auto& out = result.odometry;
   // 바꾸기 전 (5 상태만 있던) 코드로 같은 입력을 돌려 %a 로 찍은 값
-  CHECK_EQ(0x1.fc07237222f18p-1, out.pose.pose.position.x);
-  CHECK_EQ(0x1.9ef6d26b57692p-3, out.pose.pose.position.y);
+  CHECK_NEAR(0x1.fc07237222f18p-1, out.pose.pose.position.x, 1e-12);
+  CHECK_NEAR(0x1.9ef6d26b57692p-3, out.pose.pose.position.y, 1e-12);
   CHECK_EQ(0.0, out.pose.pose.position.z);
-  CHECK_EQ(0x1.316fca06a842dp-2, srf_engine::math::to_rpy(out.pose.pose.orientation).yaw);
-  CHECK_EQ(0x1.f70857b25f46dp-1, out.twist.twist.linear.x);
+  CHECK_NEAR(0x1.316fca06a842dp-2, srf_engine::math::to_rpy(out.pose.pose.orientation).yaw, 1e-12);
+  CHECK_NEAR(0x1.f70857b25f46dp-1, out.twist.twist.linear.x, 1e-12);
   CHECK_EQ(0.0, out.twist.twist.linear.y);
   CHECK_EQ(0.0, out.twist.twist.linear.z);
-  CHECK_EQ(0x1.48da35b4b101fp-8, out.pose.covariance[0]);
-  CHECK_EQ(0x1.5c48a3d969ecap-8, out.pose.covariance[35]);
-  CHECK_EQ(0x1.fe60ebbee9f56p-9, out.twist.covariance[0]);
-  CHECK_EQ(0x1.d435021263fd5p-9, out.twist.covariance[35]);
+  CHECK_NEAR(0x1.48da35b4b101fp-8, out.pose.covariance[0], 1e-12);
+  CHECK_NEAR(0x1.5c48a3d969ecap-8, out.pose.covariance[35], 1e-12);
+  CHECK_NEAR(0x1.fe60ebbee9f56p-9, out.twist.covariance[0], 1e-12);
+  CHECK_NEAR(0x1.d435021263fd5p-9, out.twist.covariance[35], 1e-12);
   CHECK_EQ(0.0, out.pose.covariance[14]);  // z · vy · vz 칸은 비어 있다
   CHECK_EQ(0.0, out.twist.covariance[7]);
   CHECK_EQ(0.0, result.tf_z);
