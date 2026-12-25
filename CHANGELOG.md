@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
-- The text of the viewer plugins is English in the source and shown in the language of the viewer (Korean: `lang/ko.json`; see "Texts in other languages" of srf-engine).
+- The texts of the viewer plugins are in `artifacts/lang/`, one file per language, and shown in the language of the viewer (see "Texts in other languages" of srf-engine).
 
 ### Added
 

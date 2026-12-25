@@ -1,0 +1,18 @@
+# The texts people read, in English. A translation is a file next to this one, named by its language (ko.yaml), that extends it
+translation:
+  "srf-localization.common.difference_ekf_wheels_m": "difference (EKF − wheels): %.3f m · %.1f°"
+  "srf-localization.common.odometry": "Odometry"
+  "srf-localization.odometry.ekf_arrow": "EKF arrow"
+  "srf-localization.odometry.ekf_filtered": "EKF filtered"
+  "srf-localization.odometry.ekf_odometry_filtered_none_no": "EKF (odometry/filtered): none. No ekf node, or nothing yet"
+  "srf-localization.odometry.filtered_none_no_ekf_node": "filtered: none (no ekf node, or nothing yet)"
+  "srf-localization.odometry.odom_none": "odom: none"
+  "srf-localization.odometry.odometry_odom_ekf": "Odometry (odom · EKF)"
+  "srf-localization.odometry.on_the_map": "On the map: %s"
+  "srf-localization.odometry.speed": "speed"
+  "srf-localization.odometry.trail": "Trail"
+  "srf-localization.odometry.turn": "turn"
+  "srf-localization.odometry.wheel_arrow": "Wheel arrow"
+  "srf-localization.odometry.wheel_odom": "Wheel odom"
+  "srf-localization.odometry.wheels_odom": "wheels (odom)    %s"
+  "srf-localization.odometry.wheels_odom_none": "wheels (odom): none"

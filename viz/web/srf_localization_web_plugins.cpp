@@ -10,7 +10,7 @@
 
 namespace srf_localization::viz {
 
-OdometryWebPlugin::OdometryWebPlugin() : VizWebPlugin({"odometry", srf_viz::i18n::tr_later("Odometry"), "/plugins/odometry.js"}) {}
+OdometryWebPlugin::OdometryWebPlugin() : VizWebPlugin({"odometry", srf_viz::i18n::english("srf-localization.common.odometry"), "/plugins/odometry.js"}) {}
 
 void OdometryWebPlugin::configure(srf_viz::web::VizWebHost& host) {
   host.add_www(SRF_LOCALIZATION_VIZ_WEB_WWW);

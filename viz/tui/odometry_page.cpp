@@ -18,11 +18,11 @@ namespace {
 constexpr double kTopLinear = 0.3, kTopAngular = 2.0;  // 물결의 맨 위 (실내 로봇이 빠르게 갈 때)
 }
 
-OdometryPage::OdometryPage(OdometryModel& model, core::MapScene& map) : Menu(srf_viz::tr("Odometry"), Place::Main), model_(model) {
+OdometryPage::OdometryPage(OdometryModel& model, core::MapScene& map) : Menu(srf_viz::tr("srf-localization.common.odometry"), Place::Main), model_(model) {
   for (const auto& [key, id] : {std::pair{"1", "odom"}, std::pair{"2", "odometry_filtered"}}) {
     core::Layer* layer = map.layer(id);
     if (layer == nullptr) continue;
-    add<tui::ToggleItem>(key, srf_viz::i18n::text("On the map: %s", layer->title().c_str()), [layer] { return layer->visible(); }, [layer](bool on) { layer->set_visible(on); });
+    add<tui::ToggleItem>(key, srf_viz::i18n::text("srf-localization.odometry.on_the_map", layer->title().c_str()), [layer] { return layer->visible(); }, [layer](bool on) { layer->set_visible(on); });
   }
 }
 
@@ -37,9 +37,9 @@ tui::Lines OdometryPage::center_lines() {
   tui::Lines lines;
   const auto wheel = model_.wheel();
   const auto filtered = model_.filtered();
-  lines.push_back(wheel ? tui::Line{srf_viz::i18n::text("wheels (odom)    %s", wheel->text().c_str()), core::Tone::Accent} : tui::Line{srf_viz::tr("wheels (odom): none"), core::Tone::Dim});
+  lines.push_back(wheel ? tui::Line{srf_viz::i18n::text("srf-localization.odometry.wheels_odom", wheel->text().c_str()), core::Tone::Accent} : tui::Line{srf_viz::tr("srf-localization.odometry.wheels_odom_none"), core::Tone::Dim});
   lines.push_back(filtered ? tui::Line{"EKF (filtered)   " + filtered->text(), core::Tone::Info}
-                           : tui::Line{srf_viz::tr("EKF (odometry/filtered): none. No ekf node, or nothing yet"), core::Tone::Dim});
+                           : tui::Line{srf_viz::tr("srf-localization.odometry.ekf_odometry_filtered_none_no"), core::Tone::Dim});
   if (const auto now = filtered ? filtered : wheel) {
     const auto number = [](double value, const char* unit) {
       char text[32];
@@ -47,12 +47,12 @@ tui::Lines OdometryPage::center_lines() {
       return std::string(text);
     };
     lines.push_back({""});
-    lines.push_back({.text = srf_viz::tr("speed"), .figure = core::Wave{linear_.values(), kTopLinear}, .value = number(now->linear(), "m/s")});
-    lines.push_back({.text = srf_viz::tr("turn"), .figure = core::Wave{angular_.values(), kTopAngular}, .value = number(now->angular(), "rad/s")});
+    lines.push_back({.text = srf_viz::tr("srf-localization.odometry.speed"), .figure = core::Wave{linear_.values(), kTopLinear}, .value = number(now->linear(), "m/s")});
+    lines.push_back({.text = srf_viz::tr("srf-localization.odometry.turn"), .figure = core::Wave{angular_.values(), kTopAngular}, .value = number(now->angular(), "rad/s")});
   }
   if (const auto gap = model_.gap()) {
     lines.push_back({""});
-    lines.push_back({srf_viz::i18n::text("difference (EKF − wheels): %.3f m · %.1f°", gap->distance, gap->yaw * 180.0 / std::numbers::pi), gap->distance > 0.5 ? core::Tone::Warn : core::Tone::Normal});
+    lines.push_back({srf_viz::i18n::text("srf-localization.common.difference_ekf_wheels_m", gap->distance, gap->yaw * 180.0 / std::numbers::pi), gap->distance > 0.5 ? core::Tone::Warn : core::Tone::Normal});
   }
   return lines;
 }

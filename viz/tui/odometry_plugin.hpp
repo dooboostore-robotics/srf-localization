@@ -13,7 +13,7 @@ class OdometryTuiPlugin final : public srf_viz::tui::Plugin {
  public:
   OdometryTuiPlugin();
   ~OdometryTuiPlugin() override;
-  [[nodiscard]] srf_viz::tui::PluginInfo info() const override { return {"odometry", srf_viz::tr("Odometry (odom · EKF)")}; }
+  [[nodiscard]] srf_viz::tui::PluginInfo info() const override { return {"odometry", srf_viz::tr("srf-localization.odometry.odometry_odom_ekf")}; }
   void install(srf_viz::tui::App& app) override;
 
  private:

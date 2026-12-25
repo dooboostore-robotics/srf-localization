@@ -1,0 +1,18 @@
+extends: default.yaml
+translation:
+  "srf-localization.common.difference_ekf_wheels_m": "차이 (EKF − 바퀴): %.3f m · %.1f°"
+  "srf-localization.common.odometry": "주행 기록"
+  "srf-localization.odometry.ekf_arrow": "EKF 화살표"
+  "srf-localization.odometry.ekf_filtered": "EKF 결과"
+  "srf-localization.odometry.ekf_odometry_filtered_none_no": "EKF (odometry/filtered): 없음. ekf 노드가 없거나 아직 안 왔다"
+  "srf-localization.odometry.filtered_none_no_ekf_node": "filtered: 없음 (ekf 노드가 없거나 아직 안 왔다)"
+  "srf-localization.odometry.odom_none": "odom: 없음"
+  "srf-localization.odometry.odometry_odom_ekf": "주행 기록 (odom · EKF)"
+  "srf-localization.odometry.on_the_map": "지도에: %s"
+  "srf-localization.odometry.speed": "속도"
+  "srf-localization.odometry.trail": "지나온 길"
+  "srf-localization.odometry.turn": "회전"
+  "srf-localization.odometry.wheel_arrow": "바퀴 화살표"
+  "srf-localization.odometry.wheel_odom": "바퀴 odom"
+  "srf-localization.odometry.wheels_odom": "바퀴 (odom)      %s"
+  "srf-localization.odometry.wheels_odom_none": "바퀴 (odom): 없음"

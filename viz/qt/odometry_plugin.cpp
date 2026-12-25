@@ -13,13 +13,13 @@ namespace srf_localization::viz {
 
 using namespace srf_viz::qt;
 
-OdometryPlugin::OdometryPlugin() : VizPlugin({"odometry", srf_viz::i18n::tr_later("Odometry"), "1.0", {}}) {}
+OdometryPlugin::OdometryPlugin() : VizPlugin({"odometry", srf_viz::i18n::english("srf-localization.common.odometry"), "1.0", {}}) {}
 OdometryPlugin::~OdometryPlugin() { shutdown(); }
 
 void OdometryPlugin::initialize(VizHost& host) {
   if (dock_ != nullptr) return;
   host_ = &host;
-  dock_ = new QDockWidget(srf_viz::i18n::tr_later("Odometry"), &host.window());
+  dock_ = new QDockWidget(srf_viz::i18n::english("srf-localization.common.odometry"), &host.window());
   dock_->setObjectName("odometryDock");
   dock_->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea | Qt::BottomDockWidgetArea);
   text_ = new QLabel(dock_);
@@ -51,9 +51,9 @@ void OdometryPlugin::refresh() {
   const auto odom = host_->model().odom();
   const auto filtered = host_->model().filtered();
   QStringList lines;
-  lines << (odom ? "<b style='color:#ff5fd2'>odom</b> " + QString::fromStdString(odom_text(*odom)).toHtmlEscaped() : QObject::tr("odom: none"));
+  lines << (odom ? "<b style='color:#ff5fd2'>odom</b> " + QString::fromStdString(odom_text(*odom)).toHtmlEscaped() : QObject::tr("srf-localization.odometry.odom_none"));
   lines << (filtered ? "<b style='color:#50dcff'>filtered</b> " + QString::fromStdString(odom_text(*filtered)).toHtmlEscaped()
-                     : QObject::tr("filtered: none (no ekf node, or nothing yet)"));
+                     : QObject::tr("srf-localization.odometry.filtered_none_no_ekf_node"));
   if (odom && filtered) {
     const auto gap = gap_text(*odom, *filtered);
     if (!gap.empty()) lines << QString::fromStdString(gap).toHtmlEscaped();

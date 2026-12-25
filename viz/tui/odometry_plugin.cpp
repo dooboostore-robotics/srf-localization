@@ -17,10 +17,10 @@ OdometryTuiPlugin::~OdometryTuiPlugin() = default;
 void OdometryTuiPlugin::install(srf_viz::tui::App& app) {
   model_ = std::make_unique<OdometryModel>(app.store());
   OdometryModel& model = *model_;
-  app.map().add_layer<OdometryLayer>("odom", srf_viz::tr("Wheel arrow"), model.wheel_slot(), app.frames(), core::palette::kOdomFrame);
-  app.map().add_layer<OdometryLayer>("odometry_filtered", srf_viz::tr("EKF arrow"), model.filtered_slot(), app.frames(), core::palette::kStart);
+  app.map().add_layer<OdometryLayer>("odom", srf_viz::tr("srf-localization.odometry.wheel_arrow"), model.wheel_slot(), app.frames(), core::palette::kOdomFrame);
+  app.map().add_layer<OdometryLayer>("odometry_filtered", srf_viz::tr("srf-localization.odometry.ekf_arrow"), model.filtered_slot(), app.frames(), core::palette::kStart);
   app.navigator().route("odometry", [&app, &model](const core::Params&) { return std::make_unique<OdometryPage>(model, app.map()); });
-  app.window().main_menu().add<srf_viz::tui::GoMenu>("o", srf_viz::tr("Odometry (odom · EKF)"), app.window(), [&app] { return app.navigator().make("odometry"); });
+  app.window().main_menu().add<srf_viz::tui::GoMenu>("o", srf_viz::tr("srf-localization.odometry.odometry_odom_ekf"), app.window(), [&app] { return app.navigator().make("odometry"); });
 }
 
 }  // namespace srf_localization::viz

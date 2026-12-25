@@ -28,7 +28,7 @@ inline std::string gap_text(const srf_engine::msgs::Odometry& wheel, const srf_e
   double dyaw = std::fmod(srf_engine::math::yaw_of(b.orientation) - srf_engine::math::yaw_of(a.orientation), 2.0 * M_PI);
   if (dyaw > M_PI) dyaw -= 2.0 * M_PI;
   if (dyaw < -M_PI) dyaw += 2.0 * M_PI;
-  return srf_engine::i18n::text("difference (EKF − wheels): %.3f m · %.1f°", std::hypot(b.position.x - a.position.x, b.position.y - a.position.y), dyaw * 180.0 / M_PI);
+  return srf_engine::i18n::text("srf-localization.common.difference_ekf_wheels_m", std::hypot(b.position.x - a.position.x, b.position.y - a.position.y), dyaw * 180.0 / M_PI);
 }
 
 }  // namespace srf_localization::viz
