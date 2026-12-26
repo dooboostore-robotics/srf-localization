@@ -18,11 +18,11 @@ namespace {
 constexpr double kTopLinear = 0.3, kTopAngular = 2.0;  // 물결의 맨 위 (실내 로봇이 빠르게 갈 때)
 }
 
-OdometryPage::OdometryPage(OdometryModel& model, core::MapScene& map) : Menu(srf_viz::tr("srf-localization.common.odometry"), Place::Main), model_(model) {
+OdometryPage::OdometryPage(OdometryModel& model, core::MapScene& map) : Menu(srf_viz::i18n::tr_later("srf-localization.common.odometry"), Place::Main), model_(model) {
   for (const auto& [key, id] : {std::pair{"1", "odom"}, std::pair{"2", "odometry_filtered"}}) {
     core::Layer* layer = map.layer(id);
     if (layer == nullptr) continue;
-    add<tui::ToggleItem>(key, srf_viz::i18n::text("srf-localization.odometry.on_the_map", layer->title().c_str()), [layer] { return layer->visible(); }, [layer](bool on) { layer->set_visible(on); });
+    add<tui::ToggleItem>(key, tui::LabelFn([layer] { return srf_viz::i18n::text("srf-localization.odometry.on_the_map", layer->title().c_str()); }), [layer] { return layer->visible(); }, [layer](bool on) { layer->set_visible(on); });
   }
 }
 
