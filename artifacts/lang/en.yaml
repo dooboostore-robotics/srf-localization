@@ -1,1 +1,1 @@
-extends: default.yaml
+extends: ./default.yaml

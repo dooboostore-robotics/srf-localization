@@ -1,4 +1,4 @@
-extends: default.yaml
+extends: ./default.yaml
 translation:
   "srf-localization.common.difference_ekf_wheels_m": "차이 (EKF − 바퀴): %.3f m · %.1f°"
   "srf-localization.common.odometry": "주행 기록"
