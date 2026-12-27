@@ -73,6 +73,7 @@ if(SRF_LOCALIZATION_BUILD_TESTS)
     ${SRF_ENGINE_SOURCE_DIR}/tests/test_main.cpp)
   target_include_directories(srf_localization_tests PRIVATE ${SRF_ENGINE_SOURCE_DIR}/tests ${CMAKE_CURRENT_SOURCE_DIR}/viz/core)
   target_link_libraries(srf_localization_tests PRIVATE srf_localization::srf_localization)
+  srf_engine_translations(srf_localization_tests)  # the tests read the texts of viz/core
   target_compile_options(srf_localization_tests PRIVATE -Wall -Wextra -Wpedantic)
   add_test(NAME srf_localization_tests COMMAND srf_localization_tests)
 endif()
