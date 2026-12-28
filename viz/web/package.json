@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "../../../srf-viz/src/web/front/build.sh --library ../.."
+    "build": "node build.mjs"
   },
   "devDependencies": {
     "esbuild": "^0.23.0",
