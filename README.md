@@ -248,7 +248,7 @@ The viewer plugins for this library live here in `viz/` (like srf-nav's). Each i
 
 | Viewer | Target | Register |
 |---|---|---|
-| Web | `srf_localization::viz_web` | `srf_localization::viz::register_web_plugins(registry, {"odometry"})` (`srf_localization_web_plugins.hpp`) — `odom` and `odometry/filtered` as position arrows and the robot trail on the 2D/3D views; relays both topics (`/plugins/odometry.js`, no panel) |
+| Web | `srf_localization::viz_web` | `srf_localization::viz::register_web_plugins(registry, {"odometry"})` (`srf_localization_web_plugins.hpp`) — `odom` and `odometry/filtered` as position arrows and the robot trail on the 2D/3D views; relays both topics (`viz/web/index.ts`, built into `artifacts/viz/web/srf_localization.js`; no panel) |
 | Qt | `srf_localization::viz_qt` | `srf_localization::viz::register_qt_plugins(registry, {"odometry"})` (`srf_localization_qt_plugins.hpp`) — a panel with pose and velocity of both topics and the gap between them |
 | Terminal | `srf_localization::viz_tui` | `registry.add("odometry", [] { return std::make_unique<srf_localization::viz::OdometryTuiPlugin>(); })` (`tui/odometry_plugin.hpp`) — arrows on the map and a page with the same numbers and the speed over time |
 
