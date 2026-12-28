@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
-- The web plugin is written in TypeScript (`viz/web/index.ts`) and built into one file, `artifacts/viz/web/srf_localization.js`, served as `/srf_localization.js` (was `/plugins/odometry.js`). It looks and works as before, and needs a srf-viz with `srf_viz_web_library`.
+- The web plugin is written in TypeScript (`viz/web/front/index.ts`) and built into one file, `artifacts/viz/web/srf_localization.js`, served as `/srf_localization.js` (was `/plugins/odometry.js`). It looks and works as before, and needs a srf-viz with `srf_viz_web_library`.
 - The texts of the viewer plugins are in `artifacts/lang/`, one file per language, and shown in the language of the viewer (see "Texts in other languages" of srf-engine).
 
 ### Added

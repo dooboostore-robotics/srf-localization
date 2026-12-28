@@ -29,7 +29,7 @@ if(TARGET srf_viz::web AND NOT TARGET srf_localization_viz_web)
   target_link_libraries(srf_localization_viz_web PUBLIC srf_viz::web)
   target_compile_definitions(srf_localization_viz_web PRIVATE SRF_LOCALIZATION_VIZ_WEB_WWW="${CMAKE_CURRENT_SOURCE_DIR}/../artifacts/viz/web")
   target_compile_options(srf_localization_viz_web PRIVATE -Wall -Wextra -Wpedantic)
-  srf_viz_web_library(srf_localization_viz_web)  # web/*.ts → ../artifacts/viz/web/srf_localization.js
+  srf_viz_web_library(srf_localization_viz_web)  # web/front/*.ts → ../artifacts/viz/web/srf_localization.js
 endif()
 
 if(TARGET srf_viz::tui AND TARGET srf_localization_viz_core AND NOT TARGET srf_localization_viz_tui)
