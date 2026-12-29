@@ -35,7 +35,7 @@ SRF_TEST(odometry_screen_shows_wheel_ekf_and_gap) {
   app.install(std::make_unique<srf_localization::viz::OdometryTuiPlugin>());
   srf_viz::tui::TuiDriver drive(app, 120, 30);
 
-  drive.press("o");  // 탭 글자 = 바로 그 탭
+  drive.open_tab("o");
   CHECK(drive.shows("Main › Odometry"));
   CHECK(drive.shows("wheels (odom): none"));
   for (int i = 0; i < 50 && !drive.shows("difference"); ++i) {
