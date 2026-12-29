@@ -6,6 +6,7 @@
 
 #include "core/odometry_summary.hpp"
 #include "srf_viz/core/i18n.hpp"
+#include "srf_viz/qt/app_overlays.hpp"
 #include "srf_viz/qt/viz_model.hpp"
 #include "srf_viz/qt/viz_window.hpp"
 
@@ -19,6 +20,7 @@ OdometryPlugin::~OdometryPlugin() { shutdown(); }
 void OdometryPlugin::initialize(VizHost& host) {
   if (dock_ != nullptr) return;
   host_ = &host;
+  if (auto* overlays = host.app_overlays()) overlays->add_column(AppOverlays::kTrail);
   dock_ = new QDockWidget(srf_viz::i18n::english("srf-localization.common.odometry"), &host.window());
   dock_->setObjectName("odometryDock");
   dock_->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea | Qt::BottomDockWidgetArea);
