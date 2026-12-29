@@ -9,7 +9,7 @@
 #include "srf_engine/msgs.hpp"
 #include "srf_engine/node.hpp"
 #include "srf_engine/qos.hpp"
-#include "srf_engine/time/time.hpp"
+#include "srf_engine/time/simulated_time_source.hpp"
 #include "srf_localization/nodes/ekf_node.hpp"
 #include "srf_tf/tf_topics.hpp"
 

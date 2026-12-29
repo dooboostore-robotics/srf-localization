@@ -10,7 +10,7 @@
 #include "../src/nodes/visual_init.hpp"
 #include "../src/nodes/visual_tracker.hpp"
 #include "../src/nodes/visual_window.hpp"
-#include "srf_engine/time/time.hpp"
+#include "srf_engine/time/simulated_time_source.hpp"
 #include "srf_localization/nodes/visual_odometry_node.hpp"
 #include "srf_tf/tf_topics.hpp"
 #include "test_framework.hpp"
