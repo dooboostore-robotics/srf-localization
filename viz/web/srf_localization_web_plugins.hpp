@@ -7,7 +7,7 @@
 
 namespace srf_localization::viz {
 
-// Display "odometry": /srf_localization.js (viz/web/front/index.ts) draws odom (wheels) and odometry/filtered (EKF) as position arrows and the
+// Display "odometry": /srf_localization.js (viz/web/front/*.ts) draws odom (wheels) and odometry/filtered (EKF) as position arrows and the
 // robot's trail on the 2D/3D views. No panel. configure() adds artifacts/viz/web and relays odom and odometry/filtered.
 class OdometryWebPlugin final : public srf_viz::web::VizWebPlugin {
  public:

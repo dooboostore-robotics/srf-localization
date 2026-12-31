@@ -248,7 +248,7 @@ auto vo = std::make_unique<srf_localization::VisualOdometryNode>(context, "visua
 
 | 뷰어 | Target | 등록 |
 |---|---|---|
-| 웹 | `srf_localization::viz_web` | `srf_localization::viz::register_web_plugins(registry, {"odometry"})` (`srf_localization_web_plugins.hpp`) — `odom` · `odometry/filtered` 위치 화살표와 로봇이 지나온 길을 2D · 3D 화면에 그린다. 두 토픽을 중계한다 (`viz/web/front/index.ts` 를 `artifacts/viz/web/srf_localization.js` 로 지은 것, 패널 없음) |
+| 웹 | `srf_localization::viz_web` | `srf_localization::viz::register_web_plugins(registry, {"odometry"})` (`srf_localization_web_plugins.hpp`) — `odom` · `odometry/filtered` 위치 화살표와 로봇이 지나온 길을 2D · 3D 화면에 그린다. 두 토픽을 중계한다 (`viz/web/front/*.ts` 를 `artifacts/viz/web/srf_localization.js` 로 지은 것, 패널 없음) |
 | Qt | `srf_localization::viz_qt` | `srf_localization::viz::register_qt_plugins(registry, {"odometry"})` (`srf_localization_qt_plugins.hpp`) — 두 토픽의 위치 · 속도와 둘의 차이를 보이는 패널 |
 | 터미널 | `srf_localization::viz_tui` | `registry.add("odometry", [] { return std::make_unique<srf_localization::viz::OdometryTuiPlugin>(); })` (`tui/odometry_plugin.hpp`) — 지도 위 화살표, 그리고 같은 숫자와 속도의 물결을 보이는 화면 |
 
