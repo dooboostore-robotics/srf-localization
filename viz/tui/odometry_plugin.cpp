@@ -15,7 +15,7 @@ OdometryTuiPlugin::OdometryTuiPlugin() = default;
 OdometryTuiPlugin::~OdometryTuiPlugin() = default;
 
 void OdometryTuiPlugin::install(srf_viz::tui::App& app) {
-  model_ = std::make_unique<OdometryModel>(app.store());
+  model_ = std::make_unique<OdometryModel>(app.topics());
   OdometryModel& model = *model_;
   app.map().add_layer<OdometryLayer>("odom", srf_viz::i18n::tr_later("srf-localization.odometry.wheel_arrow"), model.wheel_slot(), app.frames(), core::palette::kOdomFrame);
   app.map().add_layer<OdometryLayer>("odometry_filtered", srf_viz::i18n::tr_later("srf-localization.odometry.ekf_arrow"), model.filtered_slot(), app.frames(), core::palette::kStart);

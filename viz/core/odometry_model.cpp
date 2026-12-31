@@ -4,15 +4,15 @@
 #include <numbers>
 
 #include "srf_engine/qos.hpp"
-#include "srf_viz/core/store.hpp"
+#include "srf_viz/core/services/topic_service.hpp"
 
 namespace srf_localization::viz {
 
 namespace msgs = srf_engine::msgs;
 
-OdometryModel::OdometryModel(srf_viz::core::Store& store)
-    : wheel_(store.topic<msgs::Odometry>("odom", srf_engine::QOS_SENSOR_DATA)),
-      filtered_(store.topic<msgs::Odometry>("odometry/filtered", srf_engine::QOS_SENSOR_DATA)) {}
+OdometryModel::OdometryModel(srf_viz::core::TopicService& topics)
+    : wheel_(topics.subscribe<msgs::Odometry>("odom", srf_engine::QOS_SENSOR_DATA)),
+      filtered_(topics.subscribe<msgs::Odometry>("odometry/filtered", srf_engine::QOS_SENSOR_DATA)) {}
 
 std::optional<OdometryReading> OdometryModel::wheel() const {
   const auto m = wheel_.latest();

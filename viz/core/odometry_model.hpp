@@ -7,7 +7,7 @@
 #include "srf_viz/core/topic_slot.hpp"
 
 namespace srf_viz::core {
-class Store;
+class TopicService;
 }
 
 namespace srf_localization::viz {
@@ -19,7 +19,7 @@ struct OdometryGap {
 
 class OdometryModel {
  public:
-  explicit OdometryModel(srf_viz::core::Store& store);
+  explicit OdometryModel(srf_viz::core::TopicService& topics);
 
   [[nodiscard]] std::optional<OdometryReading> wheel() const;
   [[nodiscard]] std::optional<OdometryReading> filtered() const;

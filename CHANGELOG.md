@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- Terminal: `OdometryModel` takes the `TopicService` of the viewer (needs the srf-viz with `core/services/`).
 - Qt: the trail has a column in the table of Apps, as in the web (needs the srf-viz with `AppOverlays::add_column`).
 - The web plugin is classes, one file each (`viz/web/front/`: `OdometryPlugin.ts`, `OdometryArrows.ts`, `Trail.ts`), and `index.ts` exports `PluginDefinition`s (needs the srf-viz with them). What it draws is the same.
 - The web plugin is written in TypeScript (`viz/web/front/index.ts`) and built into one file, `artifacts/viz/web/srf_localization.js`, served as `/srf_localization.js` (was `/plugins/odometry.js`). It looks and works as before, and needs a srf-viz with `srf_viz_web_library`.
